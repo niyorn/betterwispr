@@ -94,6 +94,7 @@ A new certificate means granting Accessibility to `BetterWispr Dev` once more.
 | Light cleanup also drops Dutch filled pauses (`eh`, `ehm`, `euh`), never the word `er`                                   | `TranscriptCleaner.dutchFillers`     | Possible PR |
 | Own notes instructions (add to or replace the built-in prompt); the language is upstream's Summary language              | Models → Meeting notes · Language and prompt | Possible PR (upstream issue #75) |
 | Per-meeting summary language and instructions, laid over the ones from Models                                            | Notetaker → Summary → Notes options  | Possible PR |
+| FluidAudio 0.18.6 with Cohere Transcribe 2 and 2 Nano (they detect the language); 03-2026 keeps its own path             | `CohereProvider.checkpoint(for:)`     | Good PR candidate                     |
 | Vocabulary sent with meeting notes as a spelling reference (terms plus known mishearings; capped for small models)       | `MeetingNotesGenerator.vocabularyReference` | Possible PR |
 
 ## Known limits of the upstream app

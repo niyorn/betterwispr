@@ -228,6 +228,10 @@
 "Codex transcription took too long. Check your connection or try a shorter recording." = "Codex transcription took too long. Check your connection or try a shorter recording.";
 "Codex · Subscription" = "Codex · Subscription";
 "Cohere Transcribe" = "Cohere Transcribe";
+"Cohere Transcribe 2" = "Cohere Transcribe 2";
+"Cohere Transcribe 2 Nano" = "Cohere Transcribe 2 Nano";
+"Cohere's small 2.0 model for 14 languages, with punctuation. It detects the language itself and is fast on the Neural Engine." = "Cohere's small 2.0 model for 14 languages, with punctuation. It detects the language itself and is fast on the Neural Engine.";
+"Cohere's most accurate model for 14 languages, with punctuation. It detects the language itself and uses about 4 GB of memory while it runs." = "Cohere's most accurate model for 14 languages, with punctuation. It detects the language itself and uses about 4 GB of memory while it runs.";
 "Cohere's model for 14 languages, with punctuation. It can't detect the language, so choose the spoken language in Settings." = "Cohere's model for 14 languages, with punctuation. It can't detect the language, so choose the spoken language in Settings.";
 "Combine the full transcript and your current thoughts using %@" = "Combine the full transcript and your current thoughts using %@";
 "Command" = "Command";

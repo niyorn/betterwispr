@@ -433,6 +433,17 @@ func microphoneSpeechGateDoesNotDiluteBriefSpeechAcrossLargeBuffers(bufferSecond
     #expect(CohereProvider.isInstalled(model, modelsDirectory: directory))
 }
 
+@Test func cohere2DetectsTheLanguageWhere03_2026FallsBackToTheSystemLanguage() throws {
+    let nano = try #require(CohereProvider.checkpoint(for: SpeechModel.cohereTranscribe2Nano))
+    #expect(CohereProvider.language(for: "auto", checkpoint: nano, preferred: ["fr-CA"]) == nil)
+    #expect(CohereProvider.language(for: "sv", checkpoint: nano, preferred: ["fr-CA"]) == nil)
+    #expect(CohereProvider.language(for: "nl-NL", checkpoint: nano) == .dutch)
+    let march = try #require(CohereProvider.checkpoint(for: SpeechModel.cohereTranscribe))
+    #expect(CohereProvider.language(for: "auto", checkpoint: march, preferred: ["fr-CA"]) == .french)
+    #expect(CohereProvider.checkpoint(for: SpeechModel.cohereTranscribe2) == .transcribe2)
+    #expect(CohereProvider.detectsLanguage(SpeechModel.cohereTranscribe2) && !CohereProvider.detectsLanguage(SpeechModel.cohereTranscribe))
+}
+
 @Test func cohereReceivesEveryListedLanguageAndFallsBackToTheSystemLanguage() throws {
     let languages = try #require(SpeechModel.cohereTranscribe.languages)
     #expect(Set(languages) == Set(CohereAsrConfig.Language.allCases.map(\.rawValue)))
@@ -487,8 +498,11 @@ func everyListedParakeetV3LanguageReachesTheDecoderAsAHint(_ id: String) throws 
     defer { try? FileManager.default.removeItem(at: directory) }
     #expect(!ParakeetProvider.isPhraseBoosterInstalled(at: directory))
 
+    // FluidAudio 0.18 only counts a compiled bundle with its Core ML data and a complete program.
     for bundle in ["MelSpectrogram.mlmodelc", "AudioEncoder.mlmodelc"] {
         try FileManager.default.createDirectory(at: directory.appending(path: bundle), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: directory.appending(path: "\(bundle)/coremldata.bin"))
+        try Data("program(1.0) {}".utf8).write(to: directory.appending(path: "\(bundle)/model.mil"))
     }
     try Data("{}".utf8).write(to: directory.appending(path: "vocab.json"))
     #expect(!ParakeetProvider.isPhraseBoosterInstalled(at: directory))

@@ -127,13 +127,25 @@ public struct SpeechModel: Identifiable, Hashable, Sendable {
               sizeLabel: "~650 MB", engine: .whisperKit, modelName: "openai_whisper-large-v3-v20240930_turbo_632MB", tokenizerName: "openai/whisper-large-v3", languages: whisperLargeV3Languages),
         .init(id: "whisper-small", name: "Whisper Small", detail: "A lighter multilingual Whisper model with a smaller download.",
               sizeLabel: "~490 MB", engine: .whisperKit, modelName: "openai_whisper-small", tokenizerName: "openai/whisper-small", languages: whisperLanguagesBeforeLargeV3)
-    ] + (CohereProvider.runsOnThisMac ? [cohereTranscribe] : [])
+    ] + (CohereProvider.runsOnThisMac ? [cohereTranscribe2Nano, cohereTranscribe2, cohereTranscribe] : [])
+
+    private static let cohereLanguages = ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"]
+
+    static let cohereTranscribe2Nano = SpeechModel(
+        id: "cohere-transcribe-2-nano", name: "Cohere Transcribe 2 Nano",
+        detail: "Cohere's small 2.0 model for 14 languages, with punctuation. It detects the language itself and is fast on the Neural Engine.",
+        sizeLabel: "~510 MB", engine: .cohere, modelName: "cohere-transcribe-2.0-nano", languages: cohereLanguages)
+
+    static let cohereTranscribe2 = SpeechModel(
+        id: "cohere-transcribe-2", name: "Cohere Transcribe 2",
+        detail: "Cohere's most accurate model for 14 languages, with punctuation. It detects the language itself and uses about 4 GB of memory while it runs.",
+        sizeLabel: "~4 GB", engine: .cohere, modelName: "cohere-transcribe-2.0", languages: cohereLanguages)
 
     static let cohereTranscribe = SpeechModel(
         id: "cohere-transcribe", name: "Cohere Transcribe",
         detail: "Cohere's model for 14 languages, with punctuation. It can't detect the language, so choose the spoken language in Settings.",
         sizeLabel: "~2.2 GB", engine: .cohere, modelName: "cohere-transcribe-03-2026",
-        languages: ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"])
+        languages: cohereLanguages)
 }
 
 @MainActor
