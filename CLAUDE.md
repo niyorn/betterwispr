@@ -87,7 +87,6 @@ A new certificate means granting Accessibility to `BetterWispr Dev` once more.
 
 | Change                                                                                                                   | Where                                | Upstream?                             |
 | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ | ------------------------------------- |
-| History in a `List`, so leaving it no longer freezes                                                                     | Upstream PR #87, merged in           | Drop the merge once #87 lands         |
 | Notes and Ask send API and CLI models the whole meeting in one request (200,000 characters); on-device models keep 6,000 | `MeetingNotesGenerator.budget(for:)` | Good PR candidate                     |
 | Dev variant: `AppPaths`, `BETTERWISPR_VARIANT`, `install-dev.sh`                                                         | see above                            | Fork only                             |
 | OpenRouter provider order per model, which wins over the low-latency `sort`                                              | `APINotesModel.openRouterProviders`  | Fork only                             |
