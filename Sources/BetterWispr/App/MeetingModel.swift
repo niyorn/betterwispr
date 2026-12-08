@@ -28,14 +28,15 @@ final class MeetingRun {
     @ObservationIgnored var drain: Task<Void, Never>?
     @ObservationIgnored var work: Task<Void, Never>?
     @ObservationIgnored var voices: SpeakerRecording?
+    @ObservationIgnored var liveSpeakers: LiveSpeakerLabeller?
     @ObservationIgnored var separatesRoomVoices = false
     @ObservationIgnored var detection: Task<(segments: [MeetingSegment], voices: [Int: [Float]]), Error>?
 
-    init(meetingID: UUID, phase: MeetingPhase, language: String? = nil, vocabulary: [VocabularyEntry] = []) {
+    init(meetingID: UUID, phase: MeetingPhase, language: String? = nil, vocabulary: [VocabularyEntry] = [], replacements: [VocabularyEntry]? = nil) {
         self.meetingID = meetingID
         self.phase = phase
         self.language = language
-        self.vocabulary = vocabulary
+        self.vocabulary = replacements ?? vocabulary
         hints = VocabularyProcessor.hints(vocabulary)
     }
 }
@@ -51,8 +52,14 @@ final class MeetingModel {
     var message: String?
     var allMeetingsThread: [AskExchange] = []
     var voicesMessage: String?
+    private(set) var hasMyVoice = false
+    private(set) var isRecordingMyVoice = false
+    private(set) var myVoiceMessage: String?
     var systemAudioIssue: String?
     var microphone: AudioInputDevice?
+    var microphoneMuted = false {
+        didSet { recorder.microphoneMuted = microphoneMuted }
+    }
     var showsCallAudioHint = false
     var notesSettings = AppSettings()
     /// Reads the vocabulary at generation time, so Update summary uses the latest entries.
@@ -70,6 +77,7 @@ final class MeetingModel {
     @ObservationIgnored private let store: MeetingStore
     @ObservationIgnored private var writableAskStore: AllMeetingsAskStore?
     @ObservationIgnored private let voiceStore: VoiceStore
+    private static let myVoiceSample = Duration.seconds(30)
     private var heardVoices: [UUID: HeardVoices] = [:]
     @ObservationIgnored private let recorder = MeetingRecorder()
     /// The run that receives the recorder's chunks, including the last ones a stopped meeting hands off.
@@ -84,25 +92,26 @@ final class MeetingModel {
     init(store: MeetingStore? = nil) {
         self.store = store ?? MeetingStore()
         voiceStore = VoiceStore(url: self.store.directory.deletingLastPathComponent().appendingPathComponent("Voices.json"))
+        hasMyVoice = (try? voiceStore.myVoice()) != nil
         if store == nil { Self.removeLeftoverAudio() }
         let loaded = self.store.load()
         meetings = loaded.meetings
         if !loaded.unreadable.isEmpty {
             let count = loaded.unreadable.count
-            message = "\(count) meeting \(count == 1 ? "file" : "files") in \(self.store.directory.path) couldn’t be read and \(count == 1 ? "was" : "were") left untouched."
+            message = L10n.tr("Unreadable meeting files in %@: %@. They were left untouched.", self.store.directory.path, String(count))
         }
         let askStore = AllMeetingsAskStore(url: self.store.directory.deletingLastPathComponent().appendingPathComponent("ask.json"))
         do {
             allMeetingsThread = try askStore.load()
             writableAskStore = askStore
         } catch {
-            let unreadable = "\(askStore.url.path) couldn’t be read and was left untouched, so new questions about all meetings won’t be saved."
+            let unreadable = L10n.tr("%@ couldn’t be read and was left untouched, so new questions about all meetings won’t be saved.", String(askStore.url.path))
             message = [message, unreadable].compactMap { $0 }.joined(separator: " ")
         }
         recorder.onChunk = { [weak self] in self?.enqueue($0) }
         recorder.onLevels = { [weak self] in self?.receive($0) }
         recorder.onMicrophone = { [weak self] in self?.microphone = $0 }
-        recorder.onError = { [weak self] in self?.message = "Part of the recording couldn’t be saved: \($0.localizedDescription)" }
+        recorder.onError = { [weak self] in self?.message = L10n.tr("Part of the recording couldn’t be saved: %@", String($0.localizedDescription)) }
     }
 
     func meeting(_ id: UUID) -> Meeting? { meetings.first { $0.id == id } }
@@ -116,13 +125,14 @@ final class MeetingModel {
     /// The meeting being recorded, otherwise the newest one still processing.
     var activeMeetingID: UUID? { meetings.first { runs[$0.id] != nil }?.id }
 
-    func start(model: SpeechModel, language: String?, vocabulary: [VocabularyEntry], silenceThreshold: Float, microphone: AudioInputDevice?,
+    func start(model: SpeechModel, language: String?, vocabulary: [VocabularyEntry], replacements: [VocabularyEntry]? = nil, usesPhraseBooster: Bool = true,
+               silenceThreshold: Float, microphone: AudioInputDevice?,
                event: CalendarEvent? = nil, separateRoomVoices: Bool = false) {
-        guard capturing == nil else { return }
+        guard capturing == nil, !isRecordingMyVoice else { return }
         var meeting = Meeting(title: event?.title ?? "", modelName: model.name, language: language ?? "auto")
         meeting.attendees = event?.attendees
         meeting.eventID = event?.id
-        let run = MeetingRun(meetingID: meeting.id, phase: .starting, language: language, vocabulary: vocabulary)
+        let run = MeetingRun(meetingID: meeting.id, phase: .starting, language: language, vocabulary: vocabulary, replacements: replacements)
         run.hints += (event?.attendees ?? []).filter { !$0.contains("@") }
         run.eventTitle = event?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         meetings.insert(meeting, at: 0)
@@ -133,6 +143,7 @@ final class MeetingModel {
         showsCallAudioHint = false
         heard = (false, false)
         run.voices = SpeakerDetection.isInstalled() ? try? SpeakerRecording() : nil
+        run.liveSpeakers = run.voices == nil ? nil : LiveSpeakerLabeller()
         run.separatesRoomVoices = separateRoomVoices
         elapsed = 0
         let releasing = releasingRecorder
@@ -141,9 +152,11 @@ final class MeetingModel {
                 if model.engine == .apple { try AppleSpeechProvider.checkAvailability(language: language) }
                 try model.connection?.validateLanguage(language)
                 let provider = model.makeProvider()
+                (provider as? ParakeetProvider)?.usesPhraseBooster = usesPhraseBooster
                 await releasing?.value
                 guard let self, self.owns(run) else { return }
                 self.recorderOwner = run
+                self.microphoneMuted = false
                 try await self.recorder.start(silenceThreshold: silenceThreshold, microphone: microphone)
                 guard self.owns(run) else { return }
                 self.systemAudioIssue = self.recorder.systemAudioIssue
@@ -158,7 +171,7 @@ final class MeetingModel {
             } catch {
                 guard let self, self.owns(run) else { return }
                 self.discard(run)
-                if !(error is CancellationError) { self.message = "Couldn’t start the meeting. \(error.localizedDescription)" }
+                if !(error is CancellationError) { self.message = L10n.tr("Couldn’t start the meeting. %@", String(error.localizedDescription)) }
             }
         }
     }
@@ -188,6 +201,7 @@ final class MeetingModel {
             self.saveNow(id)
             if let voices = run.voices {
                 run.voices = nil
+                run.liveSpeakers = nil
                 await self.findSpeakers(for: run, from: voices)
                 guard self.owns(run) else { return }
             }
@@ -270,14 +284,14 @@ final class MeetingModel {
 
     func delete(_ id: UUID) {
         guard !isActive(id) else {
-            message = "Stop this meeting before deleting it."
+            message = L10n.tr("Stop this meeting before deleting it.")
             return
         }
         saves.removeValue(forKey: id)?.cancel()
         do {
             try store.delete(id: id)
         } catch {
-            message = "Couldn’t delete the meeting. \(error.localizedDescription)"
+            message = L10n.tr("Couldn’t delete the meeting. %@", String(error.localizedDescription))
             return
         }
         heardVoices[id] = nil
@@ -299,7 +313,7 @@ final class MeetingModel {
         let text = transcriptOnly ? meeting.transcript : meeting.markdown
         Task {
             do { ToastWindow.shared.show(Toast(try await ClipboardIntegration().deliver(text, to: nil))) }
-            catch { ToastWindow.shared.show(Toast(failure: "Couldn’t copy", error)) }
+            catch { ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t copy"), error)) }
         }
     }
 
@@ -351,9 +365,11 @@ final class MeetingModel {
         let id = run.meetingID
         run.phase = .findingSpeakers
         let segments = meeting(id)?.segments ?? []
+        let named = meeting(id)?.namedParticipants ?? []
         let provider = run.provider
+        let myVoice = try? voiceStore.myVoice()
         let detection = Task {
-            try await SpeakerDetection.label(segments, voices: voices) { audio, start, duration in
+            try await SpeakerDetection.label(segments, voices: voices, myVoice: myVoice, named: named) { audio, start, duration in
                 guard let provider else { return nil }
                 return try await self.segment(of: audio, speaker: .them, start: start, duration: duration, with: provider, for: run)
             }
@@ -366,7 +382,7 @@ final class MeetingModel {
         } catch {
             guard owns(run) else { return }
             if !(error is CancellationError), !detection.isCancelled {
-                message = "Couldn’t tell the speakers on the call apart. \(error.localizedDescription)"
+                message = L10n.tr("Couldn’t tell the speakers on the call apart. %@", String(error.localizedDescription))
             }
         }
         run.detection = nil
@@ -403,7 +419,7 @@ final class MeetingModel {
             saveNow(id)
         } catch {
             guard owns(run) else { return }
-            if !(error is CancellationError) { message = "Couldn’t write notes. \(error.localizedDescription)" }
+            if !(error is CancellationError) { message = L10n.tr("Couldn’t write notes. %@", String(error.localizedDescription)) }
         }
         run.generationStep = nil
     }
@@ -439,10 +455,17 @@ final class MeetingModel {
                 edit(id, save: false) { $0.insert(segment) }
                 saveNow(id)
                 if chunk.speaker == .them || run.separatesRoomVoices, let voices = run.voices { try? await voices.append(chunk.url, for: segment.id) }
+                if chunk.speaker == .them, let live = run.liveSpeakers {
+                    await live.add(chunk.url, for: segment.id)
+                    Task { [weak self] in
+                        guard let named = self?.meeting(id)?.namedParticipants, let numbers = await live.speakers(named: named), let self, self.owns(run), run.liveSpeakers != nil else { return }
+                        self.edit(id) { $0.number(numbers) }
+                    }
+                }
             } catch {
                 guard owns(run) else { return }
                 if !(error is CancellationError) {
-                    message = "A few seconds from \(chunk.speaker.label) couldn’t be transcribed. \(error.localizedDescription)"
+                    message = L10n.tr("A few seconds from %@ couldn’t be transcribed. %@", String(chunk.speaker.localizedLabel), String(error.localizedDescription))
                 }
             }
         }
@@ -491,13 +514,47 @@ final class MeetingModel {
     func saveNow(_ id: UUID) {
         saves.removeValue(forKey: id)?.cancel()
         guard let meeting = meeting(id) else { return }
-        do { try store.save(meeting) } catch { message = "This meeting couldn’t be saved. \(error.localizedDescription)" }
+        do { try store.save(meeting) } catch { message = L10n.tr("This meeting couldn’t be saved. %@", String(error.localizedDescription)) }
         rememberNamedVoices(in: meeting)
     }
 
     func forgetVoices() throws {
         heardVoices = [:]
         try voiceStore.forget()
+        hasMyVoice = false
+    }
+
+    /// Records the sample the user asked for, keeps only a profile of the voice in it and deletes the audio.
+    func recordMyVoice() async {
+        guard !isRecordingMyVoice else { return }
+        isRecordingMyVoice = true
+        defer { isRecordingMyVoice = false }
+        let recorder = AudioRecorder()
+        do {
+            try await recorder.start()
+            try await Task.sleep(for: Self.myVoiceSample)
+            let sample = try await recorder.finish()
+            defer { try? FileManager.default.removeItem(at: sample.url) }
+            guard let voice = try await SpeakerDetection.voice(inRecording: sample.url) else {
+                myVoiceMessage = L10n.tr("Not enough of your voice was heard. Try again and keep talking for the whole 30 seconds.")
+                return
+            }
+            try voiceStore.setMyVoice(voice)
+            hasMyVoice = true
+            myVoiceMessage = nil
+        } catch {
+            (error as? RecordingInterruption)?.discardAudio()
+            recorder.cancel()
+            myVoiceMessage = L10n.tr("Your voice couldn’t be saved. %@", String(error.localizedDescription))
+        }
+    }
+
+    func forgetMyVoice() {
+        do {
+            try voiceStore.setMyVoice(nil)
+            hasMyVoice = false
+            myVoiceMessage = nil
+        } catch { myVoiceMessage = voicesError(error) }
     }
 
     func suggestedName(for number: Int, in meeting: Meeting) -> String? {
@@ -527,12 +584,12 @@ final class MeetingModel {
     }
 
     private func voicesError(_ error: any Error) -> String {
-        "Remembered voices in \(voiceStore.url.path) couldn’t be used and were left as they were. \(error.localizedDescription)"
+        L10n.tr("Remembered voices in %@ couldn’t be used and were left as they were. %@", String(voiceStore.url.path), String(error.localizedDescription))
     }
 
     private func saveAllMeetingsThread() {
         guard let writableAskStore else { return }
-        do { try writableAskStore.save(allMeetingsThread) } catch { message = "Questions about all meetings couldn’t be saved. \(error.localizedDescription)" }
+        do { try writableAskStore.save(allMeetingsThread) } catch { message = L10n.tr("Questions about all meetings couldn’t be saved. %@", String(error.localizedDescription)) }
     }
 
     private func discardIfEmpty(_ run: MeetingRun) {

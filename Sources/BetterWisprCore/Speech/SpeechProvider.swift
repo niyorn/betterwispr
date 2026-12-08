@@ -2,7 +2,7 @@ import Foundation
 @preconcurrency import WhisperKit
 
 public enum SpeechEngine: String, Codable, Sendable {
-    case apple, whisperKit, parakeet, api, codex
+    case apple, whisperKit, parakeet, cohere, api, codex
 }
 
 public enum SpeechProcessingLocation: Sendable {
@@ -12,9 +12,9 @@ public enum SpeechProcessingLocation: Sendable {
 
     public var disclosure: String {
         switch self {
-        case .onDevice: "On-device transcription"
-        case .configuredEndpoint: "Audio sent to your selected endpoint"
-        case .chatGPT: "Audio sent to ChatGPT"
+        case .onDevice: L10n.tr("On-device transcription")
+        case .configuredEndpoint: L10n.tr("Audio sent to your selected endpoint")
+        case .chatGPT: L10n.tr("Audio sent to ChatGPT")
         }
     }
 }
@@ -33,7 +33,7 @@ public struct SpeechModel: Identifiable, Hashable, Sendable {
 
     public var processingLocation: SpeechProcessingLocation {
         switch engine {
-        case .apple, .whisperKit, .parakeet: .onDevice
+        case .apple, .whisperKit, .parakeet, .cohere: .onDevice
         case .api: .configuredEndpoint
         case .codex: .chatGPT
         }
@@ -51,19 +51,19 @@ public struct SpeechModel: Identifiable, Hashable, Sendable {
     /// The wording for an action that transcribes a recording, naming where the audio goes when it leaves this Mac.
     public func recordingAction(onDevice: (title: String, help: String)) -> (title: String, help: String) {
         guard let audioDestination else { return onDevice }
-        return ("Send to \(audioDestination)", "Sends this recording to \(connection?.endpoint ?? audioDestination)")
+        return (L10n.tr("Send to %@", String(audioDestination)), L10n.tr("Sends this recording to %@", String(connection?.endpoint ?? audioDestination)))
     }
 
     public var requiresModelDownload: Bool {
         switch engine {
-        case .whisperKit, .parakeet: true
+        case .whisperKit, .parakeet, .cohere: true
         case .apple, .api, .codex: false
         }
     }
 
     public var supportsSyntheticWarmUp: Bool {
         switch engine {
-        case .whisperKit, .parakeet: true
+        case .whisperKit, .parakeet, .cohere: true
         case .apple, .api, .codex: false
         }
     }
@@ -127,7 +127,13 @@ public struct SpeechModel: Identifiable, Hashable, Sendable {
               sizeLabel: "~650 MB", engine: .whisperKit, modelName: "openai_whisper-large-v3-v20240930_turbo_632MB", tokenizerName: "openai/whisper-large-v3", languages: whisperLargeV3Languages),
         .init(id: "whisper-small", name: "Whisper Small", detail: "A lighter multilingual Whisper model with a smaller download.",
               sizeLabel: "~490 MB", engine: .whisperKit, modelName: "openai_whisper-small", tokenizerName: "openai/whisper-small", languages: whisperLanguagesBeforeLargeV3)
-    ]
+    ] + (CohereProvider.runsOnThisMac ? [cohereTranscribe] : [])
+
+    static let cohereTranscribe = SpeechModel(
+        id: "cohere-transcribe", name: "Cohere Transcribe",
+        detail: "Cohere's model for 14 languages, with punctuation. It can't detect the language, so choose the spoken language in Settings.",
+        sizeLabel: "~2.2 GB", engine: .cohere, modelName: "cohere-transcribe-03-2026",
+        languages: ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "ar", "ja", "zh", "vi", "ko"])
 }
 
 @MainActor
@@ -159,6 +165,7 @@ extension SpeechModel {
         case .apple: AppleSpeechProvider()
         case .whisperKit: WhisperKitProvider()
         case .parakeet: ParakeetProvider()
+        case .cohere: CohereProvider()
         case .api: APISpeechProvider()
         case .codex: CodexSpeechProvider()
         }
@@ -179,16 +186,16 @@ public enum SpeechError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .modelNotInstalled(let name): "Download \(name) in Models first. Transcription never downloads files."
-        case .invalidModel: "This speech provider cannot load the selected model."
-        case .notPrepared: "Prepare a speech model before starting dictation."
-        case .busy: "A speech operation is already running."
-        case .permissionDenied: "Allow Speech Recognition for BetterWispr in System Settings → Privacy & Security."
-        case .onDeviceUnavailable(let locale): "Apple on-device recognition is unavailable for \(locale). Download a model in Models for offline dictation."
-        case .timedOut: "On-device speech recognition timed out. Try a shorter recording or a Whisper model."
-        case .emptyAudio: "The recording contains no audio."
-        case .audioUnavailable: "Select an existing local audio file."
-        case .downloadFailed: "Hugging Face didn’t send the model files. Check your internet connection and try again."
+        case .modelNotInstalled(let name): L10n.tr("Download %@ in Models first. Transcription never downloads files.", String(name))
+        case .invalidModel: L10n.tr("This speech provider cannot load the selected model.")
+        case .notPrepared: L10n.tr("Prepare a speech model before starting dictation.")
+        case .busy: L10n.tr("A speech operation is already running.")
+        case .permissionDenied: L10n.tr("Allow Speech Recognition for BetterWispr in System Settings → Privacy & Security.")
+        case .onDeviceUnavailable(let locale): L10n.tr("Apple on-device recognition is unavailable for %@. Download a model in Models for offline dictation.", String(locale))
+        case .timedOut: L10n.tr("On-device speech recognition timed out. Try a shorter recording or a Whisper model.")
+        case .emptyAudio: L10n.tr("The recording contains no audio.")
+        case .audioUnavailable: L10n.tr("Select an existing local audio file.")
+        case .downloadFailed: L10n.tr("Hugging Face didn’t send the model files. Check your internet connection and try again.")
         }
     }
 }

@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+import os
 import Sparkle
+import BetterWisprCore
 
 @MainActor @Observable
 final class AppUpdater: NSObject {
@@ -49,10 +51,11 @@ final class AppUpdater: NSObject {
 extension AppUpdater: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        Logger(subsystem: "org.betterwispr.app", category: "Updates").notice("Update ready to install on quit: version=\(item.versionString, privacy: .public)")
         relaunch = immediateInstallHandler
         pendingVersion = item.displayVersionString
-        ToastWindow.shared.show(Toast(title: "Update ready", message: "Restart BetterWispr to finish updating to \(item.displayVersionString).",
-                                      systemImage: "arrow.down.circle", action: Toast.Action(title: "Restart", perform: installUpdate)))
+        ToastWindow.shared.show(Toast(title: L10n.tr("Update ready"), message: L10n.tr("Restart BetterWispr to finish updating to %@.", String(item.displayVersionString)),
+                                      systemImage: "arrow.down.circle", action: Toast.Action(title: L10n.tr("Restart"), perform: installUpdate)))
         return true
     }
 }
@@ -67,8 +70,8 @@ extension AppUpdater: @preconcurrency SPUStandardUserDriverDelegate {
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
         guard !handleShowingUpdate else { return }
         pendingVersion = update.displayVersionString
-        ToastWindow.shared.show(Toast(title: "Update available", message: "BetterWispr \(update.displayVersionString) is ready to install.",
-                                      systemImage: "arrow.down.circle", action: Toast.Action(title: "Update", perform: installUpdate)))
+        ToastWindow.shared.show(Toast(title: L10n.tr("Update available"), message: L10n.tr("BetterWispr %@ is ready to install.", String(update.displayVersionString)),
+                                      systemImage: "arrow.down.circle", action: Toast.Action(title: L10n.tr("Update"), perform: installUpdate)))
     }
 
     func standardUserDriverWillFinishUpdateSession() {

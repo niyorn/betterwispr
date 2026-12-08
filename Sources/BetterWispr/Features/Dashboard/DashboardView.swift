@@ -2,20 +2,28 @@ import BetterWisprCore
 import SwiftUI
 
 enum AppPage: String, CaseIterable, Identifiable {
-    case overview, insights, meetings, transcribe, history, models, vocabulary, style, settings, about
+    case overview, insights, meetings, calendar, transcribe, history, models, vocabulary, style, settings, about
 
     static let sections: [(title: String?, pages: [AppPage])] = [
-        (nil, [.overview, .insights, .meetings, .transcribe, .history]),
-        ("Personalize", [.models, .vocabulary, .style]),
-        ("App", [.settings, .about]),
+        (nil, [.overview, .insights, .meetings, .calendar, .transcribe, .history]),
+        (L10n.tr("Personalize"), [.models, .vocabulary, .style]),
+        (L10n.tr("App"), [.settings, .about]),
     ]
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .overview: "Home"
-        case .meetings: "Notetaker"
-        default: rawValue.capitalized
+        case .overview: L10n.tr("Home")
+        case .meetings: L10n.tr("Notetaker")
+        case .calendar: L10n.tr("Calendar")
+        case .insights: L10n.tr("Insights")
+        case .transcribe: L10n.tr("Transcribe")
+        case .history: L10n.tr("History")
+        case .models: L10n.tr("Models")
+        case .vocabulary: L10n.tr("Vocabulary")
+        case .style: L10n.tr("Style")
+        case .settings: L10n.tr("Settings")
+        case .about: L10n.tr("About")
         }
     }
     var symbol: String {
@@ -23,6 +31,7 @@ enum AppPage: String, CaseIterable, Identifiable {
         case .overview: "house"
         case .insights: "chart.bar"
         case .meetings: "note.text"
+        case .calendar: "calendar"
         case .transcribe: "waveform"
         case .history: "clock"
         case .models: "cpu"
@@ -57,10 +66,10 @@ struct DashboardView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 HStack(spacing: 6) {
-                    Text("Version \(AboutView.version)")
+                    Text(L10n.tr("Version %@", String(AboutView.version)))
                         .textSelection(.enabled)
                     Text("·").accessibilityHidden(true)
-                    Link("What’s new", destination: AboutView.changelog)
+                    Link(L10n.tr("What’s new"), destination: AboutView.changelog)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -104,6 +113,7 @@ struct DashboardView: View {
         case .overview: HomeView(model: model)
         case .insights: InsightsView(history: model.history, savesHistory: model.settings.saveHistory)
         case .meetings: MeetingsView(model: model)
+        case .calendar: CalendarView(model: model)
         case .transcribe: TranscribeView(model: model)
         case .history: HistoryView(model: model)
         case .models: ModelsView(model: model)

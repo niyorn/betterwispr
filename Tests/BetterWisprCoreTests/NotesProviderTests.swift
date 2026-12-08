@@ -521,20 +521,20 @@ private final class NotesEndpointStub: URLProtocol, @unchecked Sendable {
     let builtIn = MeetingNotesGenerator.defaultInstructions
     var settings = AppSettings()
     let plain = MeetingNotesGenerator.instructions(settings, meetingLanguage: "nl")
-    #expect(plain.hasPrefix(builtIn) && plain.hasSuffix("in Dutch, whatever language the transcript is in."))
+    #expect(plain.hasPrefix(builtIn) && plain.hasSuffix(NotesWriter.languageRule("nl")))
 
     settings.notesInstructions = "  Use short bullets.  "
     let added = MeetingNotesGenerator.instructions(settings, meetingLanguage: "auto")
     #expect(added.hasPrefix("\(builtIn)\n\nUse short bullets.\n\n"))
-    #expect(added.hasSuffix("in the language most of the transcript is spoken in."))
+    #expect(added.hasSuffix(NotesWriter.languageRule(nil)))
 
     settings.notesInstructionsMode = .replace
     settings.notesLanguage = "en"
     let replaced = MeetingNotesGenerator.instructions(settings, meetingLanguage: "nl")
-    #expect(replaced.hasPrefix("Use short bullets.\n\n") && !replaced.contains(builtIn) && replaced.contains("in English"))
+    #expect(replaced.hasPrefix("Use short bullets.\n\n") && !replaced.contains(builtIn) && replaced.hasSuffix(NotesWriter.languageRule("en")))
 
     settings.notesInstructions = " \n "
-    #expect(MeetingNotesGenerator.instructions(settings, meetingLanguage: nil).hasPrefix(builtIn))
+    #expect(MeetingNotesGenerator.instructions(settings).hasPrefix(builtIn))
 
     var saved = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(AppSettings())) as? [String: Any])
     saved["notesInstructionsMode"] = "somethingNewer"
@@ -588,4 +588,38 @@ private final class NotesEndpointStub: URLProtocol, @unchecked Sendable {
     #expect(MeetingNotesGenerator.instructions(settings, meetingLanguage: "nl", vocabulary: vocabulary).contains("Hypact Advisor"))
     settings.notesUseVocabulary = false
     #expect(!MeetingNotesGenerator.instructions(settings, meetingLanguage: "nl", vocabulary: vocabulary).contains("Hypact Advisor"))
+}
+
+@Test func notesLanguageRuleNamesTheLanguageOrMatchesTheTranscript() {
+    #expect(NotesWriter.languageRule("de").contains("You MUST write the notes in German"))
+    #expect(NotesWriter.languageRule("ja").contains("Japanese"))
+    let matching = NotesWriter.languageRule(nil)
+    #expect(matching.contains("language spoken most in the transcript"))
+    #expect(!matching.contains("German"))
+}
+
+@Test func meetingNotesFollowTheMeetingLanguageUnlessASummaryLanguageIsChosen() throws {
+    var settings = AppSettings()
+    settings.notesSelection = .cli(.codex)
+    func instructions(_ meetingLanguage: String) throws -> String {
+        try #require(try MeetingNotesGenerator.meetingNotesModel(settings, meetingLanguage: meetingLanguage) as? CLINotesModel).instructions
+    }
+    #expect(try instructions("de-DE").hasSuffix(NotesWriter.languageRule("de")))
+    #expect(try instructions("auto").hasSuffix(NotesWriter.languageRule(nil)))
+    settings.summaryLanguage = "fr"
+    #expect(try instructions("de").hasSuffix(NotesWriter.languageRule("fr")))
+    #expect(try instructions("auto").contains("French"))
+    #expect(MeetingNotesGenerator.summaryLanguageProblem(settings: settings) == nil)
+    settings.notesSelection = .apple
+    settings.summaryLanguage = nil
+    #expect(MeetingNotesGenerator.summaryLanguageProblem(settings: settings) == nil)
+}
+
+@Test func summaryLanguageDecodesOldAndCorruptSettingsAsSameAsMeeting() throws {
+    let saved = #"{"autoPaste":true,"language":"auto","launchAtLogin":false,"saveHistory":true,"selectedModelID":"apple","showCapsule":true,"silenceThreshold":0.002%@}"#
+    #expect(try JSONDecoder().decode(AppSettings.self, from: Data(String(format: saved, "").utf8)).summaryLanguage == nil)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: Data(String(format: saved, #","summaryLanguage":7"#).utf8)).summaryLanguage == nil)
+    var settings = AppSettings()
+    settings.summaryLanguage = "es"
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)).summaryLanguage == "es")
 }

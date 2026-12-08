@@ -1,5 +1,9 @@
 # Architecture and extension points
 
+![BetterWispr architecture: app, core library, speech engines and delivery](assets/architecture.svg)
+
+The source is [`assets/betterwispr-architecture.tldraw`](assets/betterwispr-architecture.tldraw); open it in tldraw to edit, then re-export the SVG.
+
 BetterWispr is one Swift package with a `BetterWispr` macOS executable,
 `BetterWisprCore` library and `BetterWisprCLI` developer executable. The app owns
 presentation and session coordination. The library owns recording, speech
@@ -19,7 +23,7 @@ cancellable task. Redirects, cookies, cached responses, and stored URL credentia
 are disabled. Preparation checks only the bounded local Codex sign-in file.
 Transcription reads credentials again before audio conversion and never refreshes
 or persists them. Errors exclude service bodies and credentials.
-Only Parakeet and Whisper permit synthetic warm-up. Processing-location metadata
+Only Parakeet, Whisper and Cohere permit synthetic warm-up. Processing-location metadata
 supplies the UI audio disclosure. The `codex` selection uses the existing
 selected-model string without a schema change. See [setup](codex-subscription.md).
 
@@ -70,7 +74,10 @@ the policy immediately and persist through the existing workspace store.
    again before transcription. Model downloads are separate user actions.
 3. Record microphone audio locally and publish levels to the capsule. Stopping
    drains the in-flight input buffer and closes the file before preparing the
-   selected provider and recognizing it.
+   selected provider and recognizing it. The capture worker records which audio
+   has arrived, so a busy main thread cannot make the stop look stalled. If an
+   input sends only exact zeros for 2 s, the recorder restarts it once. AirPods do
+   that when capture starts just before macOS takes them over from another device.
 4. Pass the recording URL, selected language and vocabulary hints to the provider.
    Entries written as a voice command ("question mark", "at the rate") are not
    hints, because boosting command words drops neighbouring words.
@@ -86,12 +93,34 @@ the policy immediately and persist through the existing workspace store.
    spell checking rejects, because a name on screen is no evidence it was said.
    With no vocabulary hints, the phrase booster pass runs only when the first
    pass has a misspelled word. Screen-term replacements are not vocabulary fixes.
+   With "Use phrase booster" off (`AppSettings.usePhraseBooster`), Parakeet
+   skips the booster pass and screen terms are not captured. With "Replace
+   with learned words" off (`AppSettings.replaceLearnedWords`), learned entries
+   are still hints, but `AppSettings.replacements` drops them before
+   `VocabularyProcessor` rewrites dictation, meeting and media text.
    Provider partial callbacks are provisional text during recognition, not audio
    streaming while capture is still running. The Parakeet live preview is the
    one exception: `LiveTranscriber` re-recognizes the unconfirmed tail of the
    16 kHz capture copy about once a second while recording and shows the
-   agreed words in the capsule, but the pasted text is always this batch pass.
-   It does not run while the capsule is hidden for dictation.
+   agreed words in the capsule when live text is shown. The passes run for every
+   Parakeet dictation, even with live text or the capsule hidden, because they
+   also cut the recording: once at least four seconds of finished sentences are
+   confirmed, `LiveTranscriber` recognizes that audio with the same
+   `ParakeetProvider.transcribe(samples:)` call the batch pass uses (vocabulary
+   and phrase booster included), cut halfway between the last confirmed word and
+   the next. A piece is kept only when its first and last words match the
+   confirmed preview words; otherwise it and all later audio wait for stop.
+   Stopping recognizes only the file after the kept pieces, and the joined text
+   is used only when the file length matches the live samples within half a
+   second, the recording fit the ten-minute preview buffer, the model and
+   language are unchanged, and the rest starts with the preview's next word.
+   Anything else, and every retry, recognizes the whole file as before. Whisper,
+   Apple Speech and API connections always use the whole-file pass. With Medium
+   cleanup, each kept piece starts its edit while recording;
+   `StreamedDictation.edit` reuses those edits only when the pieces join to the
+   whole dictation on one line and no later piece opens with a correction cue,
+   then lays out the joined edit once. Cancelling or discarding the dictation
+   cancels the pieces and their edits.
    With automatic language and a Whisper model, a non-empty
    `AppSettings.dictationLanguages` limits detection. `WhisperKitProvider`
    runs Whisper's language detection once on the first 30 seconds, allowing
@@ -119,8 +148,10 @@ the policy immediately and persist through the existing workspace store.
    rejected when it answers the dictation, adds new words or changes length too
    much; any failure keeps the Light text, and Medium never picks a different
    model than the one selected. When `TranscriptListFormatter.isLikelyList` finds
-   explicit order, a sentence with three or more parts or phrasing repeated three
-   times, one more model call identifies list items, and
+   explicit order whose first item is at most 15 words, a sentence with three or
+   more parts whose parts after the first are at most five words, or a
+   three-word phrase repeated three times, one more model call identifies list
+   items, and
    `TranscriptListLayout.render` quotes them from the edit. Mode instructions and
    dictated line breaks skip that call, and an edit that loses or adds a dictated
    line keeps the Light text.
@@ -161,15 +192,18 @@ the policy immediately and persist through the existing workspace store.
    the model selected at that moment and never fall back to another one; when
    that model is off this Mac the button names where the audio goes.
 
-With "Pause music while dictating" on, `MediaPauser` sends Apple Events to pause
+With "Pause music while dictating" on (the default), `MediaPauser` sends Apple Events to pause
 Music and Spotify when the phase enters preparing, only if they report playing.
 When the phase leaves recording for any other phase it resumes only the apps it
 paused that still report paused. Operations run one at a time, address the
 running process so a closed app is never launched, and never prompt during
-dictation; consent is asked once when the setting turns on. Quitting waits for
+dictation; consent is asked when the setting turns on and at launch while it is
+on, for each of those apps that is running and hasn't been asked yet. A model built
+without services, as in tests, gets an inert pauser that never touches real players
+or system audio. Quitting waits for
 the resume through `terminateLater`. Meeting capture does not pause media.
 
-"Mute other apps while dictating" (`AppSettings.muteOtherAppsWhileDictating`, off
+"Mute other apps while dictating" (`AppSettings.muteOtherAppsWhileDictating`, on
 by default, shown on macOS 14.2 and later) is a separate setting. Browsers and
 other players can't be asked whether they play without private MediaRemote APIs,
 which macOS 15.4 closed to other apps, and a play/pause media key could start
@@ -211,8 +245,9 @@ microphone, and a call that starts during the dictation all go silent until the
 recording stops. `MeetingDetector.meeting` isn't used because it only holds the
 prompt on offer, which clears on dismissal and expiry.
 
-Turning the setting on starts an unmuted system audio tap once, so macOS asks for
-System Audio Recording then rather than during a dictation.
+Since the setting is on by default, macOS asks for System Audio Recording the first
+time a dictation mutes, and until it is allowed nothing goes silent. Turning the
+setting back on starts an unmuted system audio tap once, so macOS asks then instead.
 
 If BetterWispr crashes or is force quit while muting, it can't remove the tap, and
 Apple doesn't document that Core Audio does. `.mutedWhenTapped` is chosen because
@@ -645,10 +680,18 @@ local state and never records anything itself.
    0.25 second timeout. While an unmatched browser records, titles are checked
    again every 3 seconds.
 4. Each call is offered once. Starting the notetaker, choosing Not now or letting
-   the prompt expire after 30 seconds marks that app's call as answered. Calls
+   the prompt expire marks that app's call as answered. Expiry goes through the
+   same `dismiss()` as Not now and records nothing. `meetingPromptTimeout` picks
+   15, 30 (the default) or 60 seconds, or never; the card shows the seconds left
+   beside Start notetaker. Calls
    that run while the notetaker records are answered too. A new call is offered
    while an earlier meeting is still processing. An app's answer is forgotten
    when it stops recording.
+5. While the prompt is pending, the capsule moves to the screen holding the call
+   app's frontmost on-screen window (read from `CGWindowListCopyWindowInfo`,
+   which needs no Screen Recording access), falling back to the pointer's screen.
+   `meetingPromptPosition` keeps it at the bottom (the default) or places it top
+   center, below both the menu bar and the camera housing's safe-area inset.
 
 `AppSettings.notesSelection` resolves the legacy Ollama choice plus the new optional
 CLI or notes-connection selection. Old workspaces decode without changing providers.

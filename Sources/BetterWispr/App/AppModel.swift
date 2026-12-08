@@ -31,31 +31,31 @@ enum DictationQuestion: Equatable {
 
     var title: String {
         switch self {
-        case .send(let duration, let model): "Send \(Self.length(duration)) of audio to \(model.audioDestination ?? model.name)?"
-        case .paste(let duration, let app): "Paste this \(Self.length(duration)) dictation into \(app ?? "the focused app")?"
+        case .send(let duration, let model): L10n.tr("Send %@ of audio to %@?", String(Self.length(duration)), String(model.audioDestination ?? model.localizedName))
+        case .paste(let duration, let app): L10n.tr("Paste this %@ dictation into %@?", String(Self.length(duration)), String(app ?? L10n.tr("the focused app")))
         }
     }
     var message: String {
         switch self {
-        case .send: "If you don’t send it, the recording stays on your Mac."
-        case .paste: "Copy instead leaves the text on your clipboard."
+        case .send: L10n.tr("If you don’t send it, the recording stays on your Mac.")
+        case .paste: L10n.tr("Copy instead leaves the text on your clipboard.")
         }
     }
     var approval: String {
         switch self {
-        case .send(_, let model): model.recordingAction(onDevice: (title: "Send", help: "")).title
-        case .paste: "Paste"
+        case .send(_, let model): model.recordingAction(onDevice: (title: L10n.tr("Send"), help: "")).title
+        case .paste: L10n.tr("Paste")
         }
     }
     var refusal: String {
         switch self {
-        case .send: "Don’t send"
-        case .paste: "Copy instead"
+        case .send: L10n.tr("Don’t send")
+        case .paste: L10n.tr("Copy instead")
         }
     }
 
     private static func length(_ duration: TimeInterval) -> String {
-        Duration.seconds(duration).formatted(.units(allowed: [.hours, .minutes], width: .narrow, maximumUnitCount: 2))
+        Duration.seconds(duration).formatted(.units(allowed: [.hours, .minutes], width: .narrow, maximumUnitCount: 2).locale(L10n.locale))
     }
 }
 
@@ -70,10 +70,10 @@ struct DictationFailure: Equatable {
     }
 
     static func releasedEarly(_ shortcut: DictationShortcut) -> DictationFailure {
-        DictationFailure(title: "Keep holding \(shortcut.displayName).", message: "Wait for the bars to move, then speak and release.")
+        DictationFailure(title: L10n.tr("Keep holding %@.", String(shortcut.displayName)), message: L10n.tr("Wait for the bars to move, then speak and release."))
     }
-    static let noSpeech = DictationFailure(title: "No speech heard.", message: "Move closer to your microphone and try again.")
-    static let pasteBlocked = DictationFailure(title: "Copied, not pasted.", message: "Allow Accessibility so text lands at your cursor. Press ⌘V for now.", needsAccessibility: true)
+    static let noSpeech = DictationFailure(title: L10n.tr("No speech heard."), message: L10n.tr("Move closer to your microphone and try again."))
+    static let pasteBlocked = DictationFailure(title: L10n.tr("Copied, not pasted."), message: L10n.tr("Allow Accessibility so text lands at your cursor. Press ⌘V for now."), needsAccessibility: true)
 }
 
 /// Owns temporary audio through transcription and the short cancellation undo window.
@@ -91,15 +91,21 @@ final class DictationRecording {
     let target: NSRunningApplication?
     let targetElement: AXUIElement?
     let mode: WritingMode?
+    /// Set for Dictate and format: the kind of app the text lands in and the user's examples there.
+    let format: DictationFormat?
     let context: Task<DictationContext, Never>?
     /// Shift was held when the dictation started or finished, or no rule and no recognized prompt matched, so the send is skipped.
     let holdsBackReturn: Bool
     /// The app whose pending Return this dictation took over; its text follows the text pasted there just before.
     let continuesIn: pid_t?
+    /// Pieces recognized, and edits started, while recording.
+    var streamed: StreamedPieces?
+    /// When recording stopped, for timing logs.
+    var stoppedAt = ContinuousClock.now
 
     init(audio: RecordedAudio, model: SpeechModel, settings: AppSettings, vocabulary: [VocabularyEntry],
-         target: NSRunningApplication?, targetElement: AXUIElement? = nil, mode: WritingMode? = nil, context: Task<DictationContext, Never>? = nil,
-         holdsBackReturn: Bool = false, continuesIn: pid_t? = nil) {
+         target: NSRunningApplication?, targetElement: AXUIElement? = nil, mode: WritingMode? = nil, format: DictationFormat? = nil,
+         context: Task<DictationContext, Never>? = nil, holdsBackReturn: Bool = false, continuesIn: pid_t? = nil) {
         self.audio = audio
         self.model = model
         self.settings = settings
@@ -107,6 +113,7 @@ final class DictationRecording {
         self.target = target
         self.targetElement = targetElement
         self.mode = mode
+        self.format = format
         self.context = context
         self.holdsBackReturn = holdsBackReturn
         self.continuesIn = continuesIn
@@ -118,6 +125,21 @@ final class DictationRecording {
     }
 }
 
+/// What a Parakeet dictation recognized and began editing while it was still recording.
+struct StreamedPieces {
+    let modelID: String
+    let language: String
+    let pieces: [String]
+    let segmentedSamples: Int
+    let receivedSamples: Int
+    /// The live preview's first word after the pieces, which the recognized rest must start with.
+    let wordAfterPieces: String?
+    let vocabularyFixes: Int
+    /// Edits of prepared pieces, keyed by the prepared text, started with `editSettings`.
+    let edits: [String: Task<String?, Never>]
+    let editSettings: AppSettings
+}
+
 struct ModelInstallation: Equatable {
     let id: String
     let token = UUID()
@@ -125,7 +147,7 @@ struct ModelInstallation: Equatable {
     var failure: String?
 
     var progressLabel: String {
-        progress < 0.9 ? "Downloading… \(Int(progress / 0.9 * 100))%" : "Setting up on this Mac…"
+        progress < 0.9 ? L10n.tr("Downloading… %@%%", String(Int(progress / 0.9 * 100))) : L10n.tr("Setting up on this Mac…")
     }
 }
 
@@ -198,6 +220,7 @@ final class AppModel {
     var accessibilityGranted = AXIsProcessTrusted()
     var calendarGranted = CalendarEvents.isAuthorized
     var calendarAccounts: [CalendarAccount] = []
+    var shownCalendarEvents: [CalendarEvent] = []
     @ObservationIgnored let calendarEvents = CalendarEvents()
     var microphones: [AudioInputDevice] = []
     var automaticMicrophone: AudioInputDevice?
@@ -216,6 +239,10 @@ final class AppModel {
     @ObservationIgnored private let cancelShortcut = GlobalShortcut(id: 2)
     @ObservationIgnored private let customCancelShortcut = GlobalShortcut(id: 3)
     @ObservationIgnored private let selectedTextShortcut = GlobalShortcut(id: 4)
+    @ObservationIgnored private let formatShortcut = GlobalShortcut(id: 5)
+    @ObservationIgnored private var styleExampleStore: StyleExampleStore?
+    /// The user's edits of formatted dictations; nil while the saved examples can't be read, so they are left untouched.
+    private(set) var styleExamples: StyleExamples?
     @ObservationIgnored private var selectedTextCleanup: Task<Void, Never>?
     @ObservationIgnored private var microphoneObserver: AudioInputObserver?
     @ObservationIgnored private var shortcutWarning: String?
@@ -228,12 +255,16 @@ final class AppModel {
     @ObservationIgnored private var installTask: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var live: LiveTranscriber?
+    @ObservationIgnored private var pieceEdits: (settings: AppSettings, tasks: [String: Task<String?, Never>])?
     @ObservationIgnored private var cardDismissal: Task<Void, Never>?
     @ObservationIgnored private var shortcutPressedAt: Date?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var targetApplication: NSRunningApplication?
     @ObservationIgnored private var targetElement: AXUIElement?
     @ObservationIgnored private var writingMode: WritingMode?
+    /// This dictation started from the Dictate and format shortcut.
+    @ObservationIgnored private var formatsDictation = false
+    @ObservationIgnored private var targetURL: String?
     @ObservationIgnored private var holdsBackReturn = false
     @ObservationIgnored private var pendingReturn: Task<Void, Never>?
     @ObservationIgnored private var pendingReturnApp: pid_t?
@@ -268,10 +299,10 @@ final class AppModel {
         return microphones + [saved]
     }
 
-    init(store: LocalStore = LocalStore(), startsServices: Bool = true, mediaPauser: MediaPauser = MediaPauser()) {
+    init(store: LocalStore = LocalStore(), startsServices: Bool = true, mediaPauser: MediaPauser? = nil) {
         self.store = store
         failedDictationStore = FailedDictationStore(directory: store.directory.appendingPathComponent("Failed Dictations", isDirectory: true))
-        self.mediaPauser = mediaPauser
+        self.mediaPauser = mediaPauser ?? (startsServices ? MediaPauser() : MediaPauser(players: NoMediaPlayers(), otherApps: nil))
         self.startsServices = startsServices
         meetings = MeetingModel(store: startsServices ? nil : MeetingStore(directory: store.directory.appendingPathComponent("Meetings")))
         transcriptions = TranscriptionModel(store: startsServices ? nil : MeetingStore(directory: store.directory.appendingPathComponent("Transcriptions")))
@@ -283,11 +314,18 @@ final class AppModel {
             vocabulary = state.vocabulary
         } catch {
             storageIsReadable = false
-            statusMessage = "Could not read your saved workspace. It has been left untouched: \(error.localizedDescription)"
+            statusMessage = L10n.tr("Could not read your saved workspace. It has been left untouched: %@", String(error.localizedDescription))
         }
+        let examplesStore = StyleExampleStore(url: store.directory.appendingPathComponent("style-examples.json"))
+        if let examples = try? examplesStore.load() {
+            styleExamples = examples
+            styleExampleStore = examplesStore
+        }
+        meetingDetector.timeout = settings.meetingPromptTimeout.seconds
         if storageIsReadable, !settings.saveHistory { deleteKeptAudio() } else { pruneFailedDictations() }
         guard startsServices else { return }
-        mediaPauser.onMuteFailure = { ToastWindow.shared.show(Toast(failure: "Couldn’t mute other apps", $0)) }
+        self.mediaPauser.onMuteFailure = { ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t mute other apps"), $0)) }
+        if settings.pauseMediaWhileDictating { Task { await AppleEventMediaPlayers.requestPermission() } }
         AudioRecorder.removeLeftovers()
         Task { [weak self] in
             while !Task.isCancelled {
@@ -314,7 +352,7 @@ final class AppModel {
                 return
             }
             self.discardRecording()
-            self.recordingInterrupted(by: error, title: "Couldn’t continue recording.")
+            self.recordingInterrupted(by: error, title: L10n.tr("Couldn’t continue recording."))
         }
         recorder.onFrameLimit = { [weak self] in self?.recordingReachedLimit() }
         refreshMicrophones()
@@ -325,6 +363,8 @@ final class AppModel {
         cancelShortcut.onPress = { [weak self] in self?.cancelOrHoldBack() }
         customCancelShortcut.onPress = { [weak self] in self?.cancelOrHoldBack() }
         selectedTextShortcut.onPress = { [weak self] in self?.cleanUpSelectedText() }
+        formatShortcut.onPress = { [weak self] in self?.shortcutPressed(formatting: true) }
+        formatShortcut.onRelease = { [weak self] in self?.shortcutReleased() }
         onBusyChange = { [weak self] busy in self?.armCancelShortcut(busy) }
         warmUpSelectedModel()
         let warmUpAfterWake: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -341,32 +381,37 @@ final class AppModel {
         _ = DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: warmUpAfterWake)
     }
 
-    func shortcutPressed() {
+    func shortcutPressed(formatting: Bool = false) {
         guard shortcutPressedAt == nil || !isBusy else { return }
-        guard settings.dictationMode == .hold, !isBusy else { toggleRecording(); return }
+        guard settings.dictationMode != .toggle, !isBusy else { toggleRecording(formatting: formatting); return }
         shortcutPressedAt = Date()
-        startRecording(held: true)
+        startRecording(held: true, formatting: formatting)
     }
+
+    /// The shortcut that started this dictation, for the hints that say how to finish it.
+    private var activeShortcut: DictationShortcut { formatsDictation ? settings.formatShortcut : settings.shortcut }
 
     func shortcutReleased() {
         guard let pressedAt = shortcutPressedAt else { return }
         shortcutPressedAt = nil
         guard phase == .preparing || phase == .recording else { return }
-        if Date().timeIntervalSince(pressedAt) < 0.3 {
+        switch settings.dictationMode.release(afterHolding: Date().timeIntervalSince(pressedAt), recording: phase == .recording) {
+        case .keepListening:
             isHeldSession = false
             if phase == .recording { statusMessage = listeningStatus }
+        case .finish: finishRecording()
+        case .abandon: abandon(.releasedEarly(activeShortcut))
         }
-        else if phase == .preparing { abandon(.releasedEarly(settings.shortcut)) }
-        else { finishRecording() }
     }
 
     func registerShortcut() {
         if let shortcut = settings.selectedTextShortcut { try? selectedTextShortcut.register(shortcut) }
+        try? formatShortcut.register(settings.formatShortcut)
         do {
             try globalShortcut.register(settings.shortcut, withShift: wantsShiftShortcut(for: settings.shortcut))
             if statusMessage == shortcutWarning { statusMessage = "" }
         } catch {
-            statusMessage = "\(error.localizedDescription) Use the menu bar or Record button to dictate, or choose another shortcut in Settings."
+            statusMessage = L10n.tr("%@ Use the menu bar or Record button to dictate, or choose another shortcut in Settings.", String(error.localizedDescription))
             shortcutWarning = statusMessage
         }
     }
@@ -374,6 +419,7 @@ final class AppModel {
     func suspendShortcut() {
         globalShortcut.unregister()
         selectedTextShortcut.unregister()
+        formatShortcut.unregister()
     }
 
     /// Makes one recorder the only one capturing; any other recorder stops when it sees this change.
@@ -391,7 +437,7 @@ final class AppModel {
 
     private func armCancelShortcut(_ busy: Bool) {
         if busy {
-            cancelShortcut.register(keyCode: UInt32(kVK_Escape), modifiers: settings.shortcut.cancelModifiers)
+            cancelShortcut.register(keyCode: UInt32(kVK_Escape), modifiers: activeShortcut.cancelModifiers)
             if let custom = settings.cancelShortcut { try? customCancelShortcut.register(custom) }
         } else {
             cancelShortcut.unregister()
@@ -401,16 +447,16 @@ final class AppModel {
 
     func changeShortcut(_ shortcut: DictationShortcut) {
         guard !isBusy else { return }
-        if shortcut == settings.cancelShortcut || shortcut == settings.selectedTextShortcut {
+        if shortcut == settings.cancelShortcut || shortcut == settings.selectedTextShortcut || shortcut == settings.formatShortcut {
             registerShortcut()
-            ToastWindow.shared.show(Toast(failure: "Couldn’t use \(shortcut.displayName)", ShortcutError.alreadyAssigned(shortcut)))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t use %@", String(shortcut.displayName)), ShortcutError.alreadyAssigned(shortcut)))
             return
         }
         do {
             try globalShortcut.register(shortcut, withShift: wantsShiftShortcut(for: shortcut))
         } catch {
             registerShortcut()
-            ToastWindow.shared.show(Toast(failure: "Couldn’t use \(shortcut.displayName)", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t use %@", String(shortcut.displayName)), error))
             return
         }
         if statusMessage == shortcutWarning { statusMessage = "" }
@@ -423,11 +469,11 @@ final class AppModel {
         if let shortcut {
             do {
                 if shortcut.isModifierOnly { throw ShortcutError.needsKey }
-                if shortcut == settings.shortcut || shortcut == settings.selectedTextShortcut { throw ShortcutError.alreadyAssigned(shortcut) }
+                if shortcut == settings.shortcut || shortcut == settings.selectedTextShortcut || shortcut == settings.formatShortcut { throw ShortcutError.alreadyAssigned(shortcut) }
                 try customCancelShortcut.register(shortcut)
                 customCancelShortcut.unregister()
             } catch {
-                ToastWindow.shared.show(Toast(failure: "Couldn’t use \(shortcut.displayName)", error))
+                ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t use %@", String(shortcut.displayName)), error))
                 return
             }
         }
@@ -452,9 +498,9 @@ final class AppModel {
     }
 
     private var listeningStatus: String {
-        let shortcut = settings.shortcut.displayName
-        let finish = sendKeystroke != nil ? "send" : "finish"
-        return isHeldSession ? "Listening. Release \(shortcut) to \(finish)." : "Listening. Press \(shortcut) or click ✓ to \(finish)."
+        let shortcut = activeShortcut.displayName
+        let finish = sendKeystroke != nil ? L10n.tr("send") : L10n.tr("finish")
+        return isHeldSession ? L10n.tr("Listening. Release %@ to %@.", String(shortcut), String(finish)) : L10n.tr("Listening. Press %@ or click ✓ to %@.", String(shortcut), String(finish))
     }
 
     private func cancelOrHoldBack() {
@@ -462,7 +508,7 @@ final class AppModel {
     }
 
     /// Shift held while starting or finishing a dictation pastes it without sending.
-    private var shiftHeld: Bool { !settings.shortcut.usesShift && NSEvent.modifierFlags.contains(.shift) }
+    private var shiftHeld: Bool { !activeShortcut.usesShift && NSEvent.modifierFlags.contains(.shift) }
 
     /// Waits for the paste and any takeover by a new dictation, then posts the key the target still asks for, if any.
     func pressSendKey(in app: NSRunningApplication, after delay: Duration, using paste: FocusedAppIntegration,
@@ -487,7 +533,7 @@ final class AppModel {
             if self.phase == .sending { self.phase = .idle }
             // A sent prompt leaves the field, so there is no correction to learn.
             guard !sent else { return }
-            if !self.isBusy { self.present(.completed("Pasted, not sent"), for: 1.6) }
+            if !self.isBusy { self.present(.completed(L10n.tr("Pasted, not sent")), for: 1.6) }
             self.playFeedback(.attention)
             notSent()
         }
@@ -507,7 +553,7 @@ final class AppModel {
         let sends = settings.sendsAfterPaste && !(holdingBack ?? (holdsBackReturn || shiftHeld)) ? targetKeystroke : nil
         guard sendKeystroke != sends else { return }
         sendKeystroke = sends
-        if phase == .recording, statusMessage.hasPrefix("Listening.") { statusMessage = listeningStatus }
+        if phase == .recording, statusMessage.hasPrefix(L10n.tr("Listening.")) { statusMessage = listeningStatus }
     }
 
     func changeSelectedTextShortcut(_ shortcut: DictationShortcut?) {
@@ -516,11 +562,11 @@ final class AppModel {
             do {
                 if shortcut.isModifierOnly { throw ShortcutError.needsKey }
                 if shortcut.keyCode == UInt32(kVK_Escape) { throw ShortcutError.cancelsDictation }
-                if shortcut == settings.shortcut || shortcut == settings.cancelShortcut { throw ShortcutError.alreadyAssigned(shortcut) }
+                if shortcut == settings.shortcut || shortcut == settings.cancelShortcut || shortcut == settings.formatShortcut { throw ShortcutError.alreadyAssigned(shortcut) }
                 try selectedTextShortcut.register(shortcut)
             } catch {
                 registerShortcut()
-                ToastWindow.shared.show(Toast(failure: "Couldn’t use \(shortcut.displayName)", error))
+                ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t use %@", String(shortcut.displayName)), error))
                 return
             }
         } else {
@@ -528,6 +574,40 @@ final class AppModel {
         }
         settings.selectedTextShortcut = shortcut
         saveSettings()
+    }
+
+    func changeFormatShortcut(_ shortcut: DictationShortcut) {
+        guard !isBusy else { return }
+        do {
+            if shortcut.isModifierOnly, shortcut.modifiers.isEmpty { throw ShortcutError.needsKey }
+            if shortcut.keyCode == UInt32(kVK_Escape) { throw ShortcutError.cancelsDictation }
+            if [settings.shortcut, settings.cancelShortcut, settings.selectedTextShortcut].contains(shortcut) { throw ShortcutError.alreadyAssigned(shortcut) }
+            try formatShortcut.register(shortcut)
+        } catch {
+            registerShortcut()
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t use %@", String(shortcut.displayName)), error))
+            return
+        }
+        settings.formatShortcut = shortcut
+        saveSettings()
+    }
+
+    /// Keeps the user's edit of a formatted dictation as a style example, only while dictation history is saved.
+    private func rememberStyle(_ edited: String, replacing original: String, for category: AppCategory) {
+        guard settings.saveHistory, let store = styleExampleStore, var examples = styleExamples else { return }
+        examples.record(edited, for: category, replacing: original)
+        guard (try? store.save(examples)) != nil else { return }
+        styleExamples = examples
+    }
+
+    func forgetStyleExamples() {
+        guard let store = styleExampleStore else { return }
+        do {
+            try store.save(StyleExamples())
+            styleExamples = StyleExamples()
+        } catch {
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t forget your writing examples"), error))
+        }
     }
 
     func cleanUpSelectedText() {
@@ -554,7 +634,7 @@ final class AppModel {
         let edited = await TranscriptPolisher.polish(selected.trimmingCharacters(in: .whitespacesAndNewlines), settings: settings,
                                                      vocabulary: VocabularyProcessor.hints(vocabulary), context: nil, formsLists: false)
         guard !Task.isCancelled else { return nil }
-        guard let edited else { return .leftAsIs(model: settings.notesModelName) }
+        guard let edited else { return .leftAsIs(model: settings.localizedNotesModelName) }
         guard let replacement = SelectedTextCleanupOutcome.replacement(keepingWhitespaceOf: selected, ifChangedTo: edited) else { return .alreadyClean }
         let currentSelection = await DictationContext.selection(in: app)
         let stillSelected = selection?.matches(currentSelection) == true
@@ -574,19 +654,23 @@ final class AppModel {
     }
 
     private func showSelectedTextProgress() {
-        ToastWindow.shared.show(Toast(title: "Cleaning up…", message: "With \(settings.cleanupSettings.notesModelName). Keep the text selected.",
-                                      systemImage: "wand.and.stars", action: Toast.Action(title: "Cancel") { [weak self] in
+        ToastWindow.shared.show(Toast(title: L10n.tr("Cleaning up…"), message: L10n.tr("With %@. Keep the text selected.", String(settings.cleanupSettings.localizedNotesModelName)),
+                                      systemImage: "wand.and.stars", action: Toast.Action(title: L10n.tr("Cancel")) { [weak self] in
             self?.selectedTextCleanup?.cancel()
             self?.selectedTextCleanup = nil
         }))
     }
 
     func toggleRecording() {
-        if phase == .recording { finishRecording(); return }
-        startRecording(held: false)
+        toggleRecording(formatting: false)
     }
 
-    private func startRecording(held: Bool) {
+    private func toggleRecording(formatting: Bool) {
+        if phase == .recording { finishRecording(); return }
+        startRecording(held: false, formatting: formatting)
+    }
+
+    private func startRecording(held: Bool, formatting: Bool = false) {
         guard !isBusy else { return }
         answerQuestion(false)
         cancelledRecording = nil
@@ -595,7 +679,12 @@ final class AppModel {
         correctionWatcher.stop()
         guard isModelInstalled(selectedModel) else {
             selectedPage = .models
-            fail(DictationFailure(title: "Download a model first.", message: "Download \(selectedModel.name) in Models before recording."))
+            fail(DictationFailure(title: L10n.tr("Download a model first."), message: L10n.tr("Download %@ in Models before recording.", String(selectedModel.localizedName))))
+            return
+        }
+        guard !formatting || settings.cleanupSettings.notesSelection.formats else {
+            selectedPage = .style
+            fail(Self.formatProviderMissing)
             return
         }
         if let cleanup = selectedTextCleanup {
@@ -607,7 +696,9 @@ final class AppModel {
         if let app = targetApplication { SendAfterPaste.prepare(app, settings: settings) }
         targetElement = FocusedAppIntegration.focusedElement(in: targetApplication)
         let modes = settings.modes
-        let website = modes.needsWebsite ? targetApplication.flatMap(WebsiteReader.read) : nil
+        formatsDictation = formatting
+        targetURL = nil
+        let website = modes.needsWebsite || formatting ? targetApplication.flatMap(WebsiteReader.read) : nil
         writingMode = modes.match(app: targetApplication?.bundleIdentifier)?.mode
         holdsBackReturn = shiftHeld
         sendKeystroke = nil
@@ -625,17 +716,23 @@ final class AppModel {
         let token = UUID()
         generation = token
         phase = .preparing
-        statusMessage = "Starting microphone…"
+        statusMessage = L10n.tr("Starting microphone…")
         partialTranscript = ""
         liveTranscript = LiveTranscript()
         recordingDuration = 0
         remindedHour = 0
         let model = selectedModel
-        let live = model.engine == .parakeet && settings.showLiveText && !settings.hideCapsuleWhileDictating ? LiveTranscriber() : nil
-        live?.onUpdate = { [weak self] transcript in
-            guard let self, self.generation == token else { return }
-            self.liveTranscript = transcript
+        let live = model.engine == .parakeet ? LiveTranscriber() : nil
+        if settings.showLiveText && !settings.hideCapsuleWhileDictating {
+            let language = settings.language == "auto" ? nil : settings.language
+            let digits = settings.writesNumbersAsDigits
+            live?.onUpdate = { [weak self] transcript in
+                guard let self, self.generation == token else { return }
+                self.liveTranscript = digits ? transcript.writingNumbersAsDigits(language: language) : transcript
+            }
         }
+        pieceEdits?.tasks.values.forEach { $0.cancel() }
+        pieceEdits = nil
         live?.beginBuffering()
         self.live = live
         var onSamples: (@Sendable ([Float]) -> Void)?
@@ -653,11 +750,12 @@ final class AppModel {
                 guard self.generation == token else { return }
                 self.recorder.silenceThreshold = self.settings.silenceThreshold
                 self.recorder.microphone = self.settings.microphone
-                self.statusMessage = "Starting microphone…"
+                self.statusMessage = L10n.tr("Starting microphone…")
                 try await self.recorder.start(onSamples: onSamples)
                 let url = await website?.value
                 try Task.checkCancellation()
                 guard self.generation == token else { return }
+                self.targetURL = url
                 if let url, let app = self.targetApplication {
                     self.writingMode = modes.match(url: url, app: app.bundleIdentifier)?.mode
                     self.dictationContext = self.captureContext(for: self.settings.applying(self.writingMode))
@@ -685,7 +783,7 @@ final class AppModel {
                 self.recorder.cancel()
                 self.endLivePreview()
                 self.dictationContext.take()?.cancel()
-                self.fail(DictationFailure(title: "Couldn’t start dictation.", message: error.localizedDescription))
+                self.fail(DictationFailure(title: L10n.tr("Couldn’t start dictation."), message: error.localizedDescription))
             }
         }
     }
@@ -696,8 +794,10 @@ final class AppModel {
         guard hour > remindedHour else { return }
         remindedHour = hour
         guard startsServices, let limit = recorder.maximumDuration else { return }
-        let finish = "\(isHeldSession ? "Release" : "Press") \(settings.shortcut.displayName) to finish."
-        ToastWindow.shared.show(Toast(title: "Still recording", message: "\(hour)h so far. \(finish) It stops by itself at about \(Int(limit / 3600))h.", systemImage: "waveform"))
+        let finish = isHeldSession
+            ? L10n.tr("Release %@ to finish.", activeShortcut.displayName)
+            : L10n.tr("Press %@ to finish.", activeShortcut.displayName)
+        ToastWindow.shared.show(Toast(title: L10n.tr("Still recording"), message: hour == 1 ? L10n.tr("1h so far. %@ It stops by itself at about %@h.", finish, String(Int(limit / 3600))) : L10n.tr("%@h so far. %@ It stops by itself at about %@h.", String(hour), finish, String(Int(limit / 3600))), systemImage: "waveform"))
     }
 
     /// Finishes a recording whose file can't safely grow any longer; what was captured transcribes as usual.
@@ -706,7 +806,7 @@ final class AppModel {
         let limit = recorder.maximumDuration
         finishRecording()
         guard startsServices, let limit else { return }
-        ToastWindow.shared.show(Toast(title: "Recording stopped", message: "It reached the limit of about \(Int(limit / 3600)) hours. Transcribing what was captured.", systemImage: "stop.circle"))
+        ToastWindow.shared.show(Toast(title: L10n.tr("Recording stopped"), message: L10n.tr("It reached the limit of about %@ hours. Transcribing what was captured.", String(Int(limit / 3600))), systemImage: "stop.circle"))
     }
 
     /// Runs preview passes once the warm-up load has finished; it never starts a load itself.
@@ -717,8 +817,45 @@ final class AppModel {
             if let loading = self?.loading, loading.id == model.id { _ = try? await loading.task.value }
             guard let self, self.generation == token, self.preparedModelID == model.id,
                   let parakeet = self.provider as? ParakeetProvider else { return }
-            live.start { try await parakeet.liveTranscribe($0, language: language) }
+            let hints = VocabularyProcessor.hints(self.vocabulary)
+            let spellsScreenNames = self.spellsScreenNames(with: model, settings: self.settings)
+            parakeet.usesPhraseBooster = self.settings.usePhraseBooster
+            parakeet.detectionLanguages = self.settings.dictationLanguages
+            live.onSegment = { [weak self] in self?.editAhead($0, token: token) }
+            live.start(pass: { try await parakeet.liveTranscribe($0, language: language) }, segment: { [weak self] samples in
+                let context = self?.dictationContext
+                let screenTerms = spellsScreenNames ? await context?.value(within: .milliseconds(300), cancellingOnTimeout: false)?.spellingTerms() ?? [] : []
+                return try await parakeet.transcribe(samples: samples, language: language, vocabulary: hints, screenTerms: screenTerms)
+            })
         }
+    }
+
+    /// The text the editor receives for recognized speech when cleanup is on and no mode was triggered by voice; matches `transcribe`.
+    private static func prepared(_ raw: String, settings: AppSettings, entries: [VocabularyEntry], language: String?) -> String {
+        let recognized = settings.chineseScript?.convert(raw, language: language) ?? raw
+        let heard = VocabularyProcessor.correctedCommands(entries, in: TranscriptCleaner.clean(recognized, language: language))
+        let digits = settings.writesNumbersAsDigits
+        let spoken = language == nil || language?.hasPrefix("en") == true ? VoiceCommands.apply(heard.text, digits: digits) : heard.text
+        return digits ? LocalizedSpokenNumbers.apply(spoken, language: language) : spoken
+    }
+
+    /// Starts Medium cleanup of a piece recognized while recording, so stopping only waits for the edit of the last piece.
+    private func editAhead(_ recognized: String, token: UUID) {
+        guard generation == token, phase == .recording, !formatsDictation else { return }
+        let language = settings.language == "auto" ? nil : settings.language
+        let editSettings = settings.applying(writingMode).cleanupSettings
+        guard editSettings.cleanup == .medium, MeetingNotesGenerator.availability(settings: editSettings) == .available else { return }
+        let spoken = Self.prepared(recognized, settings: settings, entries: settings.replacements(vocabulary), language: language)
+        guard TranscriptCleaner.isEnglish(spoken, language: language), pieceEdits?.tasks[spoken] == nil else { return }
+        let hints = VocabularyProcessor.hints(vocabulary)
+        let context = settings.sharesContext(startedIn: writingMode, trigger: nil) ? dictationContext : nil
+        let instructions = writingMode?.instructions ?? ""
+        var edits = pieceEdits ?? (editSettings, [:])
+        edits.tasks[spoken] = Task {
+            await TranscriptPolisher.polish(spoken, settings: editSettings, vocabulary: hints,
+                                            context: await context?.value(within: .seconds(1), cancellingOnTimeout: false), instructions: instructions, laysOutLists: false)
+        }
+        pieceEdits = edits
     }
 
     private func endLivePreview() {
@@ -739,25 +876,40 @@ final class AppModel {
         let target = targetApplication
         let targetElement = targetElement
         let mode = writingMode
+        let format = dictationFormat
         let shiftHoldsBack = holdsBackReturn || shiftHeld
         let continuesIn = continuesIn
         updateSendKeystroke(holdingBack: shiftHoldsBack)
         let context = dictationContext.take()
         let live = live
+        let stoppedAt = ContinuousClock.now
         phase = .transcribing
-        statusMessage = "Finishing recording…"
+        statusMessage = L10n.tr("Finishing recording…")
         operation = Task { [weak self] in
             guard let self else { return }
             do {
                 let audio = try await self.recorder.finish()
+                let finishedAt = ContinuousClock.now
                 await live?.stop()
                 if self.live === live { self.live = nil }
+                Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Recording stopped: finish=\(String(describing: stoppedAt.duration(to: finishedAt)), privacy: .public) liveStop=\(String(describing: finishedAt.duration(to: .now)), privacy: .public) pieces=\(live?.segments.count ?? 0) duration=\(audio.duration)")
+                let edits = self.pieceEdits
+                self.pieceEdits = nil
+                let streamed = live.flatMap { live in
+                    live.hasPieces ? StreamedPieces(
+                        modelID: model.id, language: settings.language, pieces: live.segments, segmentedSamples: live.segmentedSamples,
+                        receivedSamples: live.receivedSamples, wordAfterPieces: live.wordAfterPieces, vocabularyFixes: live.vocabularyFixes,
+                        edits: edits?.tasks ?? [:], editSettings: edits?.settings ?? settings) : nil
+                }
+                if streamed == nil { edits?.tasks.values.forEach { $0.cancel() } }
                 guard self.generation == token, !Task.isCancelled else {
+                    streamed?.edits.values.forEach { $0.cancel() }
                     try? FileManager.default.removeItem(at: audio.url)
                     return
                 }
                 self.recordingDuration = audio.duration
                 guard audio.hasSpeech else {
+                    streamed?.edits.values.forEach { $0.cancel() }
                     try? FileManager.default.removeItem(at: audio.url)
                     self.noSpeechHeard()
                     return
@@ -770,9 +922,12 @@ final class AppModel {
                     guard self.generation == token else { return }
                     self.updateSendKeystroke(holdingBack: holdsBackReturn)
                 }
-                self.transcribe(DictationRecording(audio: audio, model: model, settings: settings,
-                                                  vocabulary: entries, target: target, targetElement: targetElement, mode: mode, context: context,
-                                                  holdsBackReturn: holdsBackReturn, continuesIn: continuesIn))
+                let recording = DictationRecording(audio: audio, model: model, settings: settings,
+                                                   vocabulary: entries, target: target, targetElement: targetElement, mode: mode, format: format, context: context,
+                                                   holdsBackReturn: holdsBackReturn, continuesIn: continuesIn)
+                recording.streamed = streamed
+                recording.stoppedAt = stoppedAt
+                self.transcribe(recording)
             } catch {
                 guard self.generation == token else {
                     (error as? RecordingInterruption)?.discardAudio()
@@ -780,7 +935,7 @@ final class AppModel {
                 }
                 self.recorder.cancel()
                 self.endLivePreview()
-                self.recordingInterrupted(by: error, title: "Couldn’t finish recording.")
+                self.recordingInterrupted(by: error, title: L10n.tr("Couldn’t finish recording."))
             }
         }
     }
@@ -794,25 +949,28 @@ final class AppModel {
                     self.transcribe(recording)
                 } else {
                     self.keepFailedDictation(recording)
-                    self.fail(DictationFailure(title: "Not sent.", message: self.settings.saveHistory ? "The recording stayed on your Mac and is kept in History." : "The recording stayed on your Mac. You can try it again now."))
+                    self.fail(DictationFailure(title: L10n.tr("Not sent."), message: self.settings.saveHistory ? L10n.tr("The recording stayed on your Mac and is kept in History.") : L10n.tr("The recording stayed on your Mac. You can try it again now.")))
                 }
             }
             return
         }
         let token = generation
         activeRecording = recording
+        let streamed = recording.streamed
+        recording.streamed = nil
         let audio = recording.audio
         let model = recording.model
         let language = recording.settings.language == "auto" ? nil : recording.settings.language
-        let entries = recording.vocabulary
-        let hints = VocabularyProcessor.hints(entries)
+        let hints = VocabularyProcessor.hints(recording.vocabulary)
+        let entries = recording.settings.replacements(recording.vocabulary)
         let context = recording.context
-        let spellsScreenNames = self.spellsScreenNames(with: model, language: recording.settings.language)
+        let spellsScreenNames = self.spellsScreenNames(with: model, settings: recording.settings)
         let appBundleID = recording.target?.bundleIdentifier
         phase = .transcribing
-        statusMessage = !model.processingLocation.isOnDevice ? "Transcribing with \(model.name)…" : "Transcribing on your Mac…"
+        statusMessage = !model.processingLocation.isOnDevice ? L10n.tr("Transcribing with %@…", String(model.localizedName)) : L10n.tr("Transcribing on your Mac…")
         operation = Task { [weak self] in
             defer {
+                streamed?.edits.values.forEach { $0.cancel() }
                 if self?.generation == token { self?.activeRecording = nil }
             }
             guard let self else { return }
@@ -824,9 +982,29 @@ final class AppModel {
                 try Task.checkCancellation()
                 guard self.generation == token, let provider = self.provider else { return }
                 (provider as? WhisperKitProvider)?.detectionLanguages = recording.settings.dictationLanguages
+                (provider as? ParakeetProvider)?.usesPhraseBooster = recording.settings.usePhraseBooster
+                (provider as? ParakeetProvider)?.detectionLanguages = recording.settings.dictationLanguages
                 let recognitionStarted = ContinuousClock.now
-                let raw = try await provider.transcribe(audioURL: audio.url, language: language, vocabulary: hints, screenTerms: screenTerms)
-                Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Recognition completed: elapsed=\(String(describing: recognitionStarted.duration(to: .now)), privacy: .public) empty=\(raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)")
+                var pieces: [String] = []
+                var recognitionFixes = 0
+                if let streamed, streamed.modelID == model.id, streamed.language == recording.settings.language,
+                   let parakeet = provider as? ParakeetProvider,
+                   let rest = StreamedDictation.remainder(of: try await Task.detached { try ParakeetProvider.samples(of: audio.url) }.value,
+                                                          segmentedSamples: streamed.segmentedSamples, receivedSamples: streamed.receivedSamples) {
+                    let last = try await parakeet.transcribe(samples: rest, language: language, vocabulary: hints, screenTerms: screenTerms)
+                    if StreamedDictation.joins(last.text, startingWith: streamed.wordAfterPieces) {
+                        pieces = (streamed.pieces + [last.text]).filter { !$0.isEmpty }
+                        recognitionFixes = streamed.vocabularyFixes + last.vocabularyFixes
+                    }
+                }
+                let raw: String
+                if pieces.isEmpty {
+                    raw = try await provider.transcribe(audioURL: audio.url, language: language, vocabulary: hints, screenTerms: screenTerms)
+                    recognitionFixes = provider.vocabularyFixes
+                } else {
+                    raw = pieces.joined(separator: " ")
+                }
+                Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Recognition completed: elapsed=\(String(describing: recognitionStarted.duration(to: .now)), privacy: .public) pieces=\(pieces.count) empty=\(raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)")
                 try Task.checkCancellation()
                 guard self.generation == token else { return }
                 let recognized = recording.settings.chineseScript?.convert(raw, language: language) ?? raw
@@ -841,15 +1019,45 @@ final class AppModel {
                 let sharesContext = recording.settings.sharesContext(startedIn: recording.mode, trigger: trigger?.mode)
                 if !sharesContext { context?.cancel() }
                 let heard = VocabularyProcessor.correctedCommands(entries, in: cleaned)
-                var spoken = language == nil || language?.hasPrefix("en") == true ? VoiceCommands.apply(heard.text) : heard.text
+                let digits = recording.settings.writesNumbersAsDigits
+                var spoken = language == nil || language?.hasPrefix("en") == true ? VoiceCommands.apply(heard.text, digits: digits) : heard.text
+                if digits { spoken = LocalizedSpokenNumbers.apply(spoken, language: language) }
                 let english = TranscriptCleaner.isEnglish(spoken, language: language)
-                if english, let email = EmailDictation.compose(spoken) {
+                let format = recording.format.flatMap { self.formatIfPossible(self.requested($0, by: spoken), english: english, settings: writingSettings) }
+                var styledFormat: DictationFormat?
+                if let format {
+                    self.statusMessage = L10n.tr("Formatting with %@…", String(writingSettings.localizedNotesModelName))
+                    let editContext = sharesContext ? await context?.value(within: .seconds(1)) : nil
+                    let formatted = await TranscriptPolisher.polish(spoken, settings: writingSettings, vocabulary: hints, context: editContext,
+                                                                    instructions: mode?.instructions ?? "", format: format)
+                    try Task.checkCancellation()
+                    guard self.generation == token else { return }
+                    if formatted == nil, format.category == .email, let email = EmailDictation.compose(spoken) {
+                        spoken = email
+                    } else if formatted == nil {
+                        ToastWindow.shared.show(Toast(title: L10n.tr("Pasted without formatting"), message: L10n.tr("%@ didn’t return a usable edit, so the cleaned dictation was used.", String(writingSettings.localizedNotesModelName)), systemImage: "text.badge.xmark"))
+                    } else {
+                        styledFormat = format
+                    }
+                    spoken = StyleFormatter.apply(tone, to: formatted ?? spoken)
+                    Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Formatting completed: category=\(format.category.rawValue, privacy: .public) accepted=\(formatted != nil)")
+                } else if english, let email = EmailDictation.compose(spoken) {
                     spoken = email
                 } else if english, cleanup == .medium, MeetingNotesGenerator.availability(settings: writingSettings) == .available {
-                    self.statusMessage = "Editing with \(writingSettings.notesModelName)…"
-                    let polished = await TranscriptPolisher.polish(spoken, settings: writingSettings, vocabulary: hints,
-                                                                   context: sharesContext ? await context?.value(within: .seconds(1)) : nil,
-                                                                   instructions: mode?.instructions ?? "")
+                    self.statusMessage = L10n.tr("Editing with %@…", String(writingSettings.localizedNotesModelName))
+                    let editStarted = ContinuousClock.now
+                    let editContext = sharesContext ? await context?.value(within: .seconds(1)) : nil
+                    let prepared = trigger == nil ? pieces.map { Self.prepared($0, settings: recording.settings, entries: entries, language: language) } : []
+                    let ahead = streamed.flatMap { $0.editSettings == writingSettings ? $0.edits : nil } ?? [:]
+                    let instructions = mode?.instructions ?? ""
+                    let (polished, reused) = await StreamedDictation.edit(spoken, pieces: prepared, ahead: ahead, editingPiece: {
+                        await TranscriptPolisher.polish($0, settings: writingSettings, vocabulary: hints, context: editContext, instructions: instructions, laysOutLists: false)
+                    }, editingWhole: {
+                        await TranscriptPolisher.polish($0, settings: writingSettings, vocabulary: hints, context: editContext, instructions: instructions)
+                    }, layingOut: {
+                        await TranscriptPolisher.layOutList($0, of: spoken, settings: writingSettings, instructions: instructions)
+                    })
+                    Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Editing completed: elapsed=\(String(describing: editStarted.duration(to: .now)), privacy: .public) pieces=\(prepared.count) reused=\(reused) accepted=\(polished != nil)")
                     try Task.checkCancellation()
                     guard self.generation == token else { return }
                     spoken = StyleFormatter.apply(tone, to: polished ?? spoken)
@@ -863,7 +1071,7 @@ final class AppModel {
                 self.partialTranscript = text
                 let transcript = Transcript(text: text, rawText: raw, duration: audio.duration,
                                             modelName: model.name, language: language ?? "auto",
-                                            appBundleID: appBundleID, vocabularyFixes: fixes + heard.fixes + provider.vocabularyFixes)
+                                            appBundleID: appBundleID, vocabularyFixes: fixes + heard.fixes + recognitionFixes)
                 var persistenceWarning: String?
                 if writingSettings.saveHistory {
                     do { try self.addToHistory(transcript) } catch { persistenceWarning = error.localizedDescription }
@@ -888,6 +1096,7 @@ final class AppModel {
                     self.phase = .transcribing
                 }
                 let result = approved ? try await integration?.deliver(delivered, to: recording.target) : OutputResult.copied
+                Logger(subsystem: "org.betterwispr.app", category: "DictationTiming").notice("Dictation delivered: sinceStop=\(String(describing: recording.stoppedAt.duration(to: .now)), privacy: .public)")
                 guard self.generation == token else { return }
                 if result == .copiedForManualPaste && !AXIsProcessTrusted() { self.fail(.pasteBlocked) }
                 else if result == .copiedForManualPaste {
@@ -899,35 +1108,76 @@ final class AppModel {
                     switch result {
                     case .pasted:
                         self.phase = .idle
+                        let styleFormat = styledFormat
+                        let learnsStyle = styleFormat?.rules != nil && writingSettings.saveHistory
                         let watchCorrections = { [weak self] in
-                            guard writingSettings.learnCorrections, let app = recording.target else { return }
-                            self?.correctionWatcher.watch(text, in: app) { [weak self] in self?.learn(from: $0, to: $1) }
+                            guard writingSettings.learnCorrections || learnsStyle, let app = recording.target else { return }
+                            self?.correctionWatcher.watch(text, in: app) { [weak self] original, edited in
+                                if writingSettings.learnCorrections { self?.learn(from: original, to: edited) }
+                                if learnsStyle, let styleFormat { self?.rememberStyle(edited, replacing: original, for: styleFormat.category) }
+                            }
                         }
                         if let returnDelay, let app = recording.target {
                             self.pressSendKey(in: app, after: returnDelay, using: paste, otherwise: watchCorrections)
                         } else {
                             watchCorrections()
                         }
-                    case .copied: self.present(.completed("Copied to clipboard"), for: 1.6)
-                    case nil: self.present(.completed("Transcript ready"), for: 1.6)
+                    case .copied: self.present(.completed(L10n.tr("Copied to clipboard")), for: 1.6)
+                    case nil: self.present(.completed(L10n.tr("Transcript ready")), for: 1.6)
                     case .copiedForManualPaste: break
                     }
                 }
-                if let persistenceWarning { self.statusMessage = "History could not be saved: \(persistenceWarning)" }
+                if let persistenceWarning { self.statusMessage = L10n.tr("History could not be saved: %@", String(persistenceWarning)) }
             } catch {
                 guard self.generation == token else { return }
-                var failure = DictationFailure(title: "Couldn’t transcribe.", message: error.localizedDescription)
+                var failure = DictationFailure(title: L10n.tr("Couldn’t transcribe."), message: error.localizedDescription)
                 if !transcribed {
                     self.keepFailedDictation(recording)
-                    failure.message += " You can try this same recording again."
+                    failure.message += L10n.tr(" You can try this same recording again.")
                 }
                 self.fail(failure)
             }
         }
     }
 
+    /// The format when it can run; otherwise tells the user why this dictation gets the usual cleanup.
+    private func formatIfPossible(_ format: DictationFormat, english: Bool, settings: AppSettings) -> DictationFormat? {
+        guard settings.notesSelection.formats else {
+            ToastWindow.shared.show(Toast(title: Self.formatProviderMissing.title, message: Self.formatProviderMissing.message, systemImage: "exclamationmark.triangle", isError: true,
+                                          action: Toast.Action(title: L10n.tr("Open Style")) { [weak self] in
+                                              self?.selectedPage = .style
+                                              self?.onShowDashboard?()
+                                          }))
+            return nil
+        }
+        let reason: String
+        if format.rules == nil {
+            reason = L10n.tr("Dictate and format has no layout for this app yet. This dictation got the usual cleanup.")
+        } else if !english {
+            reason = L10n.tr("Dictate and format works in English. This dictation got the usual cleanup.")
+        } else if case .unavailable(let why) = MeetingNotesGenerator.availability(settings: settings) {
+            reason = L10n.tr("%@ Until then, Dictate and format gives the usual cleanup.", String(why))
+        } else {
+            return format
+        }
+        ToastWindow.shared.show(Toast(title: L10n.tr("Not formatted"), message: reason, systemImage: "exclamationmark.triangle"))
+        return nil
+    }
+
+    static var formatProviderMissing: DictationFailure {
+        DictationFailure(title: L10n.tr("Connect a provider to format."),
+                         message: L10n.tr("Dictate and format needs Claude Code, Codex, an API connection or Ollama. Choose one as the cleanup provider in Style."))
+    }
+
+    /// An email format when the dictation asks for an email in an app without its own email, chat or prompt layout.
+    private func requested(_ format: DictationFormat, by spoken: String) -> DictationFormat {
+        guard [.other, .documents].contains(format.category), EmailDictation.isRequest(spoken) else { return format }
+        return DictationFormat(category: .email, examples: styleExamples?.recent(for: .email) ?? [])
+    }
+
     func cancelRecording() {
         guard isBusy else { return }
+        Logger(subsystem: "org.betterwispr.app", category: "Dictation").notice("Dictation cancelled: recording=\(self.phase == .recording)")
         let recoverable: DictationRecording?
         if phase == .recording, let audio = try? recorder.stop() {
             let recording = sessionRecording(audio)
@@ -941,9 +1191,16 @@ final class AppModel {
         playFeedback(.cancelled)
     }
 
+    /// The format for a Dictate and format session, from the target app or its web page, with the user's newest examples there.
+    private var dictationFormat: DictationFormat? {
+        guard formatsDictation else { return nil }
+        let category = AppCategory(bundleID: targetApplication?.bundleIdentifier, url: targetURL)
+        return DictationFormat(category: category, examples: styleExamples?.recent(for: category) ?? [])
+    }
+
     private func sessionRecording(_ audio: RecordedAudio) -> DictationRecording {
         DictationRecording(audio: audio, model: selectedModel, settings: settings, vocabulary: vocabulary,
-                           target: targetApplication, targetElement: targetElement, mode: writingMode, context: dictationContext.take(),
+                           target: targetApplication, targetElement: targetElement, mode: writingMode, format: dictationFormat, context: dictationContext.take(),
                            holdsBackReturn: holdsBackReturn || targetKeystroke == nil, continuesIn: continuesIn)
     }
 
@@ -954,7 +1211,7 @@ final class AppModel {
             let recording = sessionRecording(audio)
             if audio.hasSpeech {
                 keepFailedDictation(recording)
-                failure.message += " You can try this same recording again."
+                failure.message += L10n.tr(" You can try this same recording again.")
             }
         }
         fail(failure)
@@ -1083,6 +1340,8 @@ final class AppModel {
         shortcutPressedAt = nil
         correctionWatcher.stop()
         dictationContext.take()?.cancel()
+        pieceEdits?.tasks.values.forEach { $0.cancel() }
+        pieceEdits = nil
         operation?.cancel()
         operation = nil
         ticker?.cancel()
@@ -1103,7 +1362,7 @@ final class AppModel {
         voiceLevels = VoiceLevels()
         partialTranscript = ""
         phase = .idle
-        statusMessage = "Cancelled."
+        statusMessage = L10n.tr("Cancelled.")
     }
 
     private func prepare(_ model: SpeechModel, language: String? = nil) async throws {
@@ -1195,12 +1454,13 @@ final class AppModel {
     private func captureContext(for settings: AppSettings) -> Task<DictationContext, Never>? {
         guard settings.useScreenContext else { return nil }
         let showsNotesModel = settings.cleanup == .medium && MeetingNotesGenerator.availability(settings: settings.cleanupSettings) == .available
-        guard showsNotesModel || spellsScreenNames(with: selectedModel, language: settings.language) else { return nil }
+        guard showsNotesModel || spellsScreenNames(with: selectedModel, settings: settings) else { return nil }
         return targetApplication.map { DictationContext.capture(from: $0, recognizingScreen: settings.recognizeScreenText, readingClipboard: showsNotesModel) }
     }
 
-    private func spellsScreenNames(with model: SpeechModel, language: String) -> Bool {
-        phraseBoosterInstalled && model.engine == .parakeet && model.languages?.contains("en") == true
+    private func spellsScreenNames(with model: SpeechModel, settings: AppSettings) -> Bool {
+        let language = settings.language
+        return settings.usePhraseBooster && phraseBoosterInstalled && model.engine == .parakeet && model.languages?.contains("en") == true
             && (language == "auto" || language.hasPrefix("en"))
     }
 
@@ -1216,29 +1476,29 @@ final class AppModel {
         guard !isInstalling, model.requiresModelDownload else { return }
         let installer = model.makeProvider()
         let selection = settings.selectedModelID
-        install(id: model.id, name: model.name) { report in
+        install(id: model.id, name: model.localizedName) { report in
             installer.onProgress = report
             try await installer.prepare(model: model, download: true)
         } completion: { [weak self] in
             guard let self else { return }
             installer.onProgress = nil
             let boosterNote = model.engine == .parakeet && !self.phraseBoosterInstalled
-                ? " The phrase booster didn’t download. Get it in Vocabulary." : ""
+                ? L10n.tr(" The phrase booster didn’t download. Get it in Vocabulary.") : ""
             if self.settings.selectedModelID == selection, !self.isBusy {
                 self.selectModel(model, prepared: installer)
-                self.statusMessage = "\(model.name) is ready for offline dictation.\(boosterNote)"
+                self.statusMessage = L10n.tr("%@ is ready for offline dictation.%@", String(model.localizedName), String(boosterNote))
             } else {
-                self.statusMessage = "\(model.name) is installed. Choose Use in Models to switch to it.\(boosterNote)"
+                self.statusMessage = L10n.tr("%@ is installed. Choose Use in Models to switch to it.%@", String(model.localizedName), String(boosterNote))
             }
         }
     }
 
     func installPhraseBooster() {
         guard !isInstalling else { return }
-        install(id: Self.phraseBoosterID, name: "the phrase booster") { report in
+        install(id: Self.phraseBoosterID, name: L10n.tr("the phrase booster")) { report in
             try await ParakeetProvider.installPhraseBooster { fraction in Task { @MainActor in report(fraction * 0.9) } }
         } completion: { [weak self] in
-            self?.statusMessage = "Parakeet now uses your vocabulary to spell names and terms."
+            self?.statusMessage = L10n.tr("Parakeet now uses your vocabulary to spell names and terms.")
         }
     }
 
@@ -1248,10 +1508,10 @@ final class AppModel {
             return
         }
         speakerDetectionQueued = false
-        install(id: Self.speakerDetectionID, name: "speaker detection") { report in
+        install(id: Self.speakerDetectionID, name: L10n.tr("speaker detection")) { report in
             try await SpeakerDetection.install { fraction in Task { @MainActor in report(fraction * 0.9) } }
         } completion: { [weak self] in
-            self?.statusMessage = "New meetings will tell the speakers on the call apart."
+            self?.statusMessage = L10n.tr("New meetings will tell the speakers on the call apart.")
         }
     }
 
@@ -1264,9 +1524,9 @@ final class AppModel {
             guard let self else { return }
             if self.settings.notesSelection == selection, self.meetings.runs.isEmpty {
                 self.selectNotesModel(.builtIn)
-                self.statusMessage = "\(BuiltInModel.displayName) now writes meeting notes on this Mac."
+                self.statusMessage = L10n.tr("%@ now writes meeting notes on this Mac.", String(BuiltInModel.displayName))
             } else {
-                self.statusMessage = "\(BuiltInModel.displayName) is installed. Choose it as the notes provider in Models."
+                self.statusMessage = L10n.tr("%@ is installed. Choose it as the notes provider in Models.", String(BuiltInModel.displayName))
             }
         }
     }
@@ -1275,7 +1535,7 @@ final class AppModel {
         guard !isInstalling, canEditConnections else { return }
         Task {
             do { try await BuiltInModel.remove() }
-            catch { statusMessage = "Couldn’t remove \(BuiltInModel.displayName): \(error.localizedDescription)" }
+            catch { statusMessage = L10n.tr("Couldn’t remove %@: %@", String(BuiltInModel.displayName), String(error.localizedDescription)) }
             refreshModels()
         }
     }
@@ -1284,7 +1544,7 @@ final class AppModel {
         installTask?.cancel()
         installation = nil
         speakerDetectionQueued = false
-        statusMessage = "Download cancelled."
+        statusMessage = L10n.tr("Download cancelled.")
     }
 
     private func install(
@@ -1294,7 +1554,7 @@ final class AppModel {
     ) {
         let next = ModelInstallation(id: id)
         installation = next
-        statusMessage = "Downloading \(name)…"
+        statusMessage = L10n.tr("Downloading %@…", String(name))
         let report: @MainActor @Sendable (Double) -> Void = { [weak self] progress in
             guard let self, let current = self.installation, current.token == next.token else { return }
             self.installation?.progress = max(current.progress, min(1, progress))
@@ -1319,7 +1579,7 @@ final class AppModel {
                 self.speakerDetectionQueued = false
                 self.refreshModels()
                 self.installation?.failure = error.localizedDescription
-                self.statusMessage = "Couldn’t download \(name): \(error.localizedDescription)"
+                self.statusMessage = L10n.tr("Couldn’t download %@: %@", String(name), String(error.localizedDescription))
             }
         }
     }
@@ -1387,7 +1647,7 @@ final class AppModel {
         }
         if let oldConnection, oldConnection.keychainAccount != connection.keychainAccount {
             do { try keys.save("", for: oldConnection) }
-            catch { statusMessage = "Connection saved, but its previous Keychain entry could not be removed: \(error.localizedDescription)" }
+            catch { statusMessage = L10n.tr("Connection saved, but its previous Keychain entry could not be removed: %@", String(error.localizedDescription)) }
         }
     }
 
@@ -1422,7 +1682,7 @@ final class AppModel {
     }
 
     private func refreshModels() {
-        installedModelIDs = Set(models.filter { WhisperKitProvider.isInstalled($0) || ParakeetProvider.isInstalled($0) }.map(\.id))
+        installedModelIDs = Set(models.filter { WhisperKitProvider.isInstalled($0) || ParakeetProvider.isInstalled($0) || CohereProvider.isInstalled($0) }.map(\.id))
         phraseBoosterInstalled = ParakeetProvider.isPhraseBoosterInstalled()
         speakerDetectionInstalled = SpeakerDetection.isInstalled()
         meetings.builtInModelInstalled = BuiltInModel.isInstalled()
@@ -1438,7 +1698,7 @@ final class AppModel {
     func copyText(_ text: String) {
         Task {
             do { ToastWindow.shared.show(Toast(try await ClipboardIntegration().deliver(text, to: nil))) }
-            catch { ToastWindow.shared.show(Toast(failure: "Couldn’t copy", error)) }
+            catch { ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t copy"), error)) }
         }
     }
 
@@ -1465,13 +1725,13 @@ final class AppModel {
         do {
             let trusted = try saveKeeping(history)
             if !trusted, retention.kept(history).count < history.count {
-                ToastWindow.shared.show(Toast(title: "Keep history saved", message: "This Mac’s date moved ahead since the last dictation, so older ones stay for at least a day.",
+                ToastWindow.shared.show(Toast(title: L10n.tr("Keep history saved"), message: L10n.tr("This Mac’s date moved ahead since the last dictation, so older ones stay for at least a day."),
                                               systemImage: "clock"))
             }
             pruneFailedDictations()
         } catch {
             settings.historyRetention = previous
-            ToastWindow.shared.show(Toast(failure: "Couldn’t change history retention", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t change history retention"), error))
         }
     }
 
@@ -1484,7 +1744,7 @@ final class AppModel {
             if history.count < before { ToastWindow.shared.show(Toast(pruned: before - history.count, by: settings.historyRetention)) }
         } catch {
             if settings.historyRetention.kept(history).count < before {
-                ToastWindow.shared.show(Toast(failure: "Couldn’t delete older dictations", error))
+                ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t delete older dictations"), error))
             }
         }
         pruneFailedDictations()
@@ -1508,10 +1768,10 @@ final class AppModel {
         history.removeAll { $0.id == transcript.id }
         do {
             try persist()
-            ToastWindow.shared.show(Toast(title: "Deleted", message: "The dictation was removed from history.", systemImage: "trash"))
+            ToastWindow.shared.show(Toast(title: L10n.tr("Deleted"), message: L10n.tr("The dictation was removed from history."), systemImage: "trash"))
         } catch {
             history = previous
-            ToastWindow.shared.show(Toast(failure: "Couldn’t delete dictation", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t delete dictation"), error))
         }
     }
 
@@ -1522,7 +1782,7 @@ final class AppModel {
         history[index].text = text
         do { try persist() } catch {
             history = previous
-            ToastWindow.shared.show(Toast(failure: "Couldn’t save edit", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t save edit"), error))
             return
         }
         if settings.learnCorrections { learn(from: transcript.text, to: text) }
@@ -1535,7 +1795,7 @@ final class AppModel {
         history[index].text = original
         do { try persist() } catch {
             history = previous
-            ToastWindow.shared.show(Toast(failure: "Couldn’t restore the original", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t restore the original"), error))
         }
     }
 
@@ -1559,16 +1819,16 @@ final class AppModel {
             try persist()
             guard settings.notifyLearnedCorrections else { return }
             let ids = Set(added.map(\.id))
-            ToastWindow.shared.show(Toast(title: "Learned \(added.map { "“\($0.replacement.isEmpty ? $0.phrase : $0.replacement)”" }.joined(separator: ", "))",
-                                          message: "BetterWispr will spell it this way next time. Manage it in Vocabulary.",
+            ToastWindow.shared.show(Toast(title: L10n.tr("Learned %@", String(added.map { "“\($0.replacement.isEmpty ? $0.phrase : $0.replacement)”" }.joined(separator: ", "))),
+                                          message: L10n.tr("BetterWispr will spell it this way next time. Manage it in Vocabulary."),
                                           systemImage: "sparkles",
-                                          action: Toast.Action(title: "Undo") { [weak self] in
+                                          action: Toast.Action(title: L10n.tr("Undo")) { [weak self] in
                                               guard let self else { return }
                                               let learned = vocabulary
                                               vocabulary.removeAll { ids.contains($0.id) }
                                               do { try persist() } catch {
                                                   vocabulary = learned
-                                                  ToastWindow.shared.show(Toast(failure: "Couldn’t undo", error))
+                                                  ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t undo"), error))
                                               }
                                           }))
         } catch {
@@ -1580,11 +1840,11 @@ final class AppModel {
         let phrase = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
         let replacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty, phrase.count <= 100, replacement.count <= 100 else {
-            statusMessage = "Use a phrase and spelling of at most 100 characters."; return
+            statusMessage = L10n.tr("Use a phrase and spelling of at most 100 characters."); return
         }
-        guard vocabulary.count < 200 else { statusMessage = "Keep your vocabulary to 200 entries for focused hints."; return }
+        guard vocabulary.count < 200 else { statusMessage = L10n.tr("Keep your vocabulary to 200 entries for focused hints."); return }
         guard !vocabulary.contains(where: { $0.phrase.caseInsensitiveCompare(phrase) == .orderedSame }) else {
-            statusMessage = "That phrase is already in your vocabulary."; return
+            statusMessage = L10n.tr("That phrase is already in your vocabulary."); return
         }
         vocabulary.append(VocabularyEntry(phrase: phrase, replacement: replacement))
         saveSettings()
@@ -1595,10 +1855,10 @@ final class AppModel {
         vocabulary.removeAll { $0.id == entry.id }
         do {
             try persist()
-            ToastWindow.shared.show(Toast(title: "Deleted", message: "“\(entry.phrase)” was removed from your vocabulary.", systemImage: "trash"))
+            ToastWindow.shared.show(Toast(title: L10n.tr("Deleted"), message: L10n.tr("“%@” was removed from your vocabulary.", String(entry.phrase)), systemImage: "trash"))
         } catch {
             vocabulary = previous
-            ToastWindow.shared.show(Toast(failure: "Couldn’t delete word", error))
+            ToastWindow.shared.show(Toast(failure: L10n.tr("Couldn’t delete word"), error))
         }
     }
 
@@ -1629,7 +1889,7 @@ final class AppModel {
 
     private func wantsShiftShortcut(for shortcut: DictationShortcut) -> Bool {
         guard settings.sendsAfterPaste, !shortcut.isModifierOnly, !shortcut.usesShift else { return false }
-        return ![settings.cancelShortcut, settings.selectedTextShortcut].compactMap { $0 }.contains {
+        return ![settings.cancelShortcut, settings.selectedTextShortcut, settings.formatShortcut].compactMap { $0 }.contains {
             $0.keyCode == shortcut.keyCode && $0.modifiers == shortcut.modifiers.union(.shift)
         }
     }
@@ -1654,10 +1914,11 @@ final class AppModel {
             if !settings.saveHistory { deleteKeptAudio() }
         } catch {
             settings.launchAtLogin = SMAppService.mainApp.status == .enabled
-            statusMessage = "Could not save settings: \(error.localizedDescription)"
+            statusMessage = L10n.tr("Could not save settings: %@", String(error.localizedDescription))
         }
         applyAppearance()
         if startsServices { meetingDetector.isEnabled = settings.detectMeetings }
+        meetingDetector.timeout = settings.meetingPromptTimeout.seconds
         meetings.remembersVoices = settings.rememberVoices
         onPresentationChange?()
     }
@@ -1668,7 +1929,7 @@ final class AppModel {
         guard application.activationPolicy() != policy else { return }
         if !application.setActivationPolicy(policy) {
             settings.showInDock = application.activationPolicy() == .regular
-            statusMessage = "Could not change Dock visibility. Try restarting BetterWispr."
+            statusMessage = L10n.tr("Could not change Dock visibility. Try restarting BetterWispr.")
         }
     }
 
@@ -1683,7 +1944,7 @@ final class AppModel {
     private func persist() throws {
         guard storageIsReadable else {
             throw NSError(domain: "BetterWispr", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "The existing workspace could not be read, so it will not be overwritten. Back it up in \(store.directory.path) and restart."])
+                L10n.tr("The existing workspace could not be read, so it will not be overwritten. Back it up in %@ and restart.", String(store.directory.path))])
         }
         var state = SavedState()
         state.settings = settings
@@ -1702,8 +1963,8 @@ final class AppModel {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
             try encoder.encode(history).write(to: url, options: .atomic)
-            statusMessage = "History exported."
-        } catch { statusMessage = "Export failed: \(error.localizedDescription)" }
+            statusMessage = L10n.tr("History exported.")
+        } catch { statusMessage = L10n.tr("Export failed: %@", String(error.localizedDescription)) }
     }
 
     func requestMicrophone() {
@@ -1737,12 +1998,28 @@ final class AppModel {
         }
     }
 
+    /// Opens Internet Accounts in System Settings, where Google, Outlook, Exchange, Yahoo and iCloud calendars are added to this Mac.
+    func addCalendarAccount() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension")!)
+    }
+
+    /// Re-reads the events in `interval` from the calendars meeting notes use, for the Calendar page.
+    func refreshCalendarEvents(in interval: DateInterval) async {
+        calendarGranted = CalendarEvents.isAuthorized
+        guard settings.useCalendar, calendarGranted else { shownCalendarEvents = []; return }
+        let accounts = await calendarEvents.accounts()
+        let events = await calendarEvents.events(excluding: settings.excludedCalendarIDs, in: interval)
+        guard !Task.isCancelled else { return }
+        calendarAccounts = accounts
+        shownCalendarEvents = events
+    }
+
     func refreshPermissions() {
         refreshCalendars()
         microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let previouslyGranted = accessibilityGranted
         accessibilityGranted = AXIsProcessTrusted()
-        if previouslyGranted != accessibilityGranted, settings.shortcut.isModifierOnly, !isBusy { registerShortcut() }
+        if previouslyGranted != accessibilityGranted, settings.shortcut.isModifierOnly || settings.formatShortcut.isModifierOnly, !isBusy { registerShortcut() }
     }
 
     private func refreshCalendars() {
@@ -1823,9 +2100,10 @@ final class AppModel {
         var failure = failure
         if continuesIn != nil {
             // This dictation took over the send from the one before, which stays pasted.
-            failure.message += " Your earlier dictation was pasted but not sent."
+            failure.message += L10n.tr(" Your earlier dictation was pasted but not sent.")
             continuesIn = nil
         }
+        Logger(subsystem: "org.betterwispr.app", category: "Dictation").error("Dictation failed: \(failure.title, privacy: .public) \(failure.message, privacy: .public)")
         statusMessage = failure.message
         present(.failed(failure), for: 6)
         playFeedback(.attention)

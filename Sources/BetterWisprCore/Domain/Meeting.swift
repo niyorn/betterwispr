@@ -152,9 +152,13 @@ public struct Meeting: Codable, Identifiable, Equatable, Sendable {
     public var participants: [Int] { Set(segments.compactMap(\.participant)).sorted() }
 
     /// The lowest speaker number that no line or non-blank saved name uses yet.
+    /// Speaker numbers that carry a non-blank name.
+    public var namedParticipants: Set<Int> {
+        Set((participantNames ?? [:]).filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.keys)
+    }
+
     public var nextParticipant: Int {
-        let named = (participantNames ?? [:]).filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.keys
-        let used = Set(participants).union(named)
+        let used = Set(participants).union(namedParticipants)
         var number = 1
         while used.contains(number) { number += 1 }
         return number
@@ -172,6 +176,13 @@ public struct Meeting: Codable, Identifiable, Equatable, Sendable {
     public mutating func assign(segment id: UUID, toParticipant participant: Int?) {
         guard let index = segments.firstIndex(where: { $0.id == id }) else { return }
         segments[index].participant = participant
+    }
+
+    /// Gives lines the speaker numbers found for them, leaving every other line as it is.
+    public mutating func number(_ speakers: [UUID: Int]) {
+        for index in segments.indices {
+            if let number = speakers[segments[index].id] { segments[index].participant = number }
+        }
     }
 
     /// Relabels every line of one voice as another, keeping the source's name when the target has none.
@@ -326,7 +337,7 @@ public struct MeetingSection: Equatable, Sendable {
     /// Groups newest-first meetings by day, titled like "Today, Oct 8" or "Tue, Oct 6".
     public static func group(_ meetings: [Meeting], now: Date = .now, calendar: Calendar = .current) -> [MeetingSection] {
         let today = calendar.startOfDay(for: now)
-        var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        var style = Date.FormatStyle.dateTime.locale(L10n.locale).month(.abbreviated).day()
         style.calendar = calendar
         style.timeZone = calendar.timeZone
         var sections: [MeetingSection] = []
@@ -334,8 +345,8 @@ public struct MeetingSection: Equatable, Sendable {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: meeting.createdAt), to: today).day ?? 0
             let day = calendar.isDate(meeting.createdAt, equalTo: now, toGranularity: .year) ? style : style.year()
             let title = switch days {
-            case ...0: "Today, \(meeting.createdAt.formatted(day))"
-            case 1: "Yesterday, \(meeting.createdAt.formatted(day))"
+            case ...0: L10n.tr("Today, %@", String(meeting.createdAt.formatted(day)))
+            case 1: L10n.tr("Yesterday, %@", String(meeting.createdAt.formatted(day)))
             default: meeting.createdAt.formatted(day.weekday(.abbreviated))
             }
             if sections.last?.title == title { sections[sections.count - 1].meetings.append(meeting) }

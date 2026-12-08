@@ -14,6 +14,7 @@ func meetingAndDictationModelsCreateTheMatchingSessionProvider(_ model: SpeechMo
     case .apple: #expect(meeting is AppleSpeechProvider)
     case .whisperKit: #expect(meeting is WhisperKitProvider)
     case .parakeet: #expect(meeting is ParakeetProvider)
+    case .cohere: #expect(meeting is CohereProvider)
     case .api: #expect(meeting is APISpeechProvider)
     case .codex: #expect(meeting is CodexSpeechProvider)
     }
@@ -172,6 +173,37 @@ func recordingKeepsItsFileFormatWhenTheMicrophoneChangesFormat(rate: Double) thr
     #expect(ready.chunks.allSatisfy { $0.hasSpeech })
 }
 
+@Test func mutedMicrophoneDropsAudioAndClosesTheChunkSpokenBefore() throws {
+    let buffer = microphoneTone(1, rate: 48_000, channels: 1)
+    let writer = try MeetingChunkWriter(speaker: .me, format: buffer.format, threshold: 0.002,
+                                        policy: ChunkPolicy(), startOffset: 0)
+    _ = writer.write(buffer, at: 2)
+    writer.setMuted(true)
+    #expect(writer.takeReady().chunks.map { [$0.start, $0.duration] } == [[2, 1]])
+    #expect(writer.write(buffer, at: 3).rms == 0)
+    writer.setMuted(false)
+    _ = writer.write(buffer, at: 4)
+    writer.finish()
+    let ready = writer.takeReady()
+    defer { for chunk in ready.chunks { try? FileManager.default.removeItem(at: chunk.url) } }
+    #expect(ready.chunks.map { [$0.start, $0.duration] } == [[4, 1]])
+}
+
+@Test func mutedMicrophoneKeepsTheGapWhenBuffersHaveNoTime() throws {
+    let buffer = microphoneTone(1, rate: 48_000, channels: 1)
+    let writer = try MeetingChunkWriter(speaker: .me, format: buffer.format, threshold: 0.002,
+                                        policy: ChunkPolicy(), startOffset: 0)
+    _ = writer.write(buffer)
+    writer.setMuted(true)
+    _ = writer.write(buffer)
+    writer.setMuted(false)
+    _ = writer.write(buffer)
+    writer.finish()
+    let ready = writer.takeReady()
+    defer { for chunk in ready.chunks { try? FileManager.default.removeItem(at: chunk.url) } }
+    #expect(ready.chunks.map { [$0.start, $0.duration] } == [[0, 1], [2, 1]])
+}
+
 @Test func meetingClosesTheOpenChunkOnceSystemAudioStopsArriving() throws {
     let buffer = microphoneTone(1, rate: 48_000, channels: 1)
     let writer = try MeetingChunkWriter(speaker: .them, format: buffer.format, threshold: 0.002,
@@ -228,6 +260,26 @@ func recordingKeepsItsFileFormatWhenTheMicrophoneChangesFormat(rate: Double) thr
         try await stalled.wait(through: 1)
         Issue.record("A stalled input must time out instead of finalizing incomplete audio")
     } catch AudioRecordingError.inputStalled {}
+}
+
+@Test func stopBoundaryArrivesFromTheCaptureThreadWithoutTheMainActor() async throws {
+    let progress = AudioCaptureProgress()
+    let capture = progress.begin()
+    let finishing = Task.detached { try await progress.wait(through: 2) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(40)) {
+        progress.receive(through: 2, generation: capture)
+    }
+    try await finishing.value
+}
+
+@Test func digitalSilenceRestartsOnlyAnInputThatHasNeverSentSound() {
+    var silent = DigitalSilence()
+    let silentInput = [([], 5.0), ([0, 0], 1.9), ([0], 0.1)].map { silent.reaches(2, after: $0, over: $1) }
+    #expect(silentInput == [false, false, true])
+
+    var quiet = DigitalSilence()
+    let quietInput = [([0, 0.00001], 0.1), ([0, 0, 0], 10.0)].map { quiet.reaches(2, after: $0, over: $1) }
+    #expect(quietInput == [false, false])
 }
 
 @Test(arguments: [0.02, 0.1, 0.5])
@@ -355,12 +407,58 @@ func microphoneSpeechGateDoesNotDiluteBriefSpeechAcrossLargeBuffers(bufferSecond
     #expect(phraseBoosterFiles() == boosterFilesBefore)
 }
 
+@Test func cohereIsListedOnlyWhereItsEncoderLoads() {
+    #expect(SpeechModel.catalog.contains { $0.id == "cohere-transcribe" } == CohereProvider.runsOnThisMac)
+}
+
+@MainActor
+@Test func cohereRejectsMissingAssetsWithoutDownloading() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "betterwispr-cohere-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = SpeechModel.cohereTranscribe
+    #expect(!CohereProvider.isInstalled(model, modelsDirectory: directory))
+    do {
+        try await CohereProvider(modelsDirectory: directory).prepare(model: model, download: false)
+        Issue.record("An absent local model must not be prepared or downloaded")
+    } catch SpeechError.modelNotInstalled {
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+    let folder = CohereProvider.folder(modelsDirectory: directory)
+    for file in CohereProvider.requiredFiles {
+        try FileManager.default.createDirectory(at: folder.appending(path: file).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: folder.appending(path: file))
+    }
+    #expect(!CohereProvider.isInstalled(model, modelsDirectory: directory))
+    try Data().write(to: folder.appending(path: ".betterwispr-installed"))
+    #expect(CohereProvider.isInstalled(model, modelsDirectory: directory))
+}
+
+@Test func cohereReceivesEveryListedLanguageAndFallsBackToTheSystemLanguage() throws {
+    let languages = try #require(SpeechModel.cohereTranscribe.languages)
+    #expect(Set(languages) == Set(CohereAsrConfig.Language.allCases.map(\.rawValue)))
+    for code in languages { #expect(CohereProvider.language(for: code, preferred: []).rawValue == code) }
+    #expect(CohereProvider.language(for: "pt-BR", preferred: ["de-DE"]) == .portuguese)
+    #expect(CohereProvider.language(for: "auto", preferred: ["sv-SE", "fr-CA"]) == .french)
+    #expect(CohereProvider.language(for: nil, preferred: ["ko-KR"]) == .korean)
+    #expect(CohereProvider.language(for: "sv", preferred: ["fi"]) == .english)
+}
+
 @Test(arguments: ["parakeet-v3", "parakeet-ultra"])
 func everyListedParakeetV3LanguageReachesTheDecoderAsAHint(_ id: String) throws {
     let languages = try #require(SpeechModel.catalog.first { $0.id == id }?.languages)
     #expect(languages.count == 25)
     for code in languages { #expect(ParakeetProvider.hint(for: code) != nil, "\(code)") }
     #expect(ParakeetProvider.hint(for: nil) == nil)
+}
+
+@Test func parakeetDictationLanguagesGiveAHintOnlyForOneAlphabet() {
+    #expect(ParakeetProvider.scriptHint(for: ["en", "pt"]) == .english)
+    #expect(ParakeetProvider.scriptHint(for: ["fr"]) == .english)
+    #expect(ParakeetProvider.scriptHint(for: ["ru", "uk"]) == .russian)
+    #expect(ParakeetProvider.scriptHint(for: ["el"]) == .greek)
+    #expect(ParakeetProvider.scriptHint(for: ["en", "ru"]) == nil)
+    #expect(ParakeetProvider.scriptHint(for: ["en", "ja"]) == nil)
+    #expect(ParakeetProvider.scriptHint(for: []) == nil)
 }
 
 @Test func everyListedWhisperLanguageReachesTheEngineAsItsOwnToken() throws {
@@ -521,4 +619,16 @@ private enum Downloader { enum DownloadError: Error { case invalidDownloadLocati
     for error in described {
         #expect(WhisperKitProvider.readableDownloadError(error).localizedDescription == error.localizedDescription)
     }
+}
+
+@Test func cohereWindowsCoverTheAudioInPiecesOfAtMost15SecondsCutAtTheQuietestMoment() {
+    var samples = [Float](repeating: 0.5, count: 40 * 16_000)
+    for index in (13 * 16_000)..<(13 * 16_000 + 1_600) { samples[index] = 0 }
+    let windows = CohereProvider.windows(in: samples)
+
+    #expect(windows.first == 0..<(13 * 16_000 + 800))
+    #expect(windows.allSatisfy { $0.count <= 15 * 16_000 && !$0.isEmpty })
+    #expect(zip(windows, windows.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound })
+    #expect(windows.last?.upperBound == samples.count)
+    #expect(CohereProvider.windows(in: [Float](repeating: 0.5, count: 16_000)) == [0..<16_000])
 }

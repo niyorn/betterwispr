@@ -17,7 +17,9 @@ public struct TimedWord: Sendable, Equatable {
     }
 
     /// Lowercased letters, numbers and spaces only, so punctuation and case never break agreement.
-    var normalized: String {
+    var normalized: String { Self.normalized(text) }
+
+    static func normalized(_ text: String) -> String {
         String(text.lowercased().replacingOccurrences(of: "-", with: " ").filter { $0.isLetter || $0.isNumber || $0.isWhitespace })
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -39,6 +41,22 @@ public struct LiveTranscript: Sendable, Equatable {
     }
 
     public var isEmpty: Bool { confirmed.isEmpty && hypothesis.isEmpty }
+
+    /// The preview with spoken numbers written as digits like the pasted text; a number spanning both parts shows whole in the hypothesis.
+    public func writingNumbersAsDigits(language: String?) -> LiveTranscript {
+        let joined = [confirmed, hypothesis].filter { !$0.isEmpty }.joined(separator: " ")
+        let detected = language ?? TranscriptCleaner.languageCode(of: joined, language: nil)
+        func digits(_ text: String) -> String {
+            let spoken = language == nil || language?.hasPrefix("en") == true ? SpokenNumbers.apply(text) : text
+            return LocalizedSpokenNumbers.apply(spoken, language: detected)
+        }
+        let settled = digits(confirmed)
+        let whole = digits(joined)
+        guard whole.hasPrefix(settled) else { return LiveTranscript(hypothesis: whole) }
+        let rest = whole.dropFirst(settled.count)
+        guard rest.isEmpty || rest.first == " " else { return LiveTranscript(hypothesis: whole) }
+        return LiveTranscript(confirmed: settled, hypothesis: rest.trimmingCharacters(in: .whitespaces))
+    }
 }
 
 /// Confirms words once several consecutive recognizer passes agree on them, adapted from VoiceInk.
@@ -56,6 +74,10 @@ public struct WordAgreementEngine: Sendable {
     public private(set) var hypothesisStartTime: TimeInterval = 0
 
     public init() {}
+
+    /// Confirmed words followed by the latest provisional ones, in spoken order.
+    var words: [TimedWord] { confirmed + previous }
+    var confirmedCount: Int { confirmed.count }
 
     /// Where the next pass should start reading audio, in seconds.
     public var seekTime: TimeInterval { hypothesisStartTime > 0 ? hypothesisStartTime : confirmedEndTime }
@@ -81,7 +103,7 @@ public struct WordAgreementEngine: Sendable {
         }
         agreements += 1
         guard agreements >= Self.confirmationsNeeded,
-              let cut = Self.sentenceCut(words.prefix(prefix)),
+              let cut = Self.sentenceCut(words.prefix(min(prefix, words.count - 1))),
               words.prefix(cut).map(\.sentenceEnder) == earlier.prefix(cut).map(\.sentenceEnder),
               words.prefix(cut).suffix(3).allSatisfy({ $0.confidence >= Self.minimumWordConfidence })
         else { return transcript(hypothesis: words) }
@@ -95,12 +117,11 @@ public struct WordAgreementEngine: Sendable {
         return transcript(hypothesis: hypothesis)
     }
 
-    /// Words to confirm: through the third-last sentence ender, so the latest two sentences stay provisional.
+    /// Words to confirm: through the last sentence ender among agreed words that more speech follows, so only the sentence still being spoken stays provisional
+    /// and a piece can be recognized and edited while the next sentence is spoken. The pass's final word is excluded, since the end of the audio looks like a sentence end.
     private static func sentenceCut(_ words: ArraySlice<TimedWord>) -> Int? {
-        let enders = words.indices.filter { words[$0].sentenceEnder != nil }
-        guard enders.count >= 3 else { return nil }
-        let count = enders[enders.count - 3] + 1
-        return count >= minimumWords ? count : nil
+        guard let last = words.indices.last(where: { words[$0].sentenceEnder != nil }) else { return nil }
+        return last + 1 >= minimumWords ? last + 1 : nil
     }
 
     private func transcript(hypothesis: [TimedWord]) -> LiveTranscript {

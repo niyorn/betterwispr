@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import BetterWisprCore
@@ -27,13 +28,13 @@ import Testing
     #expect(try String(contentsOf: store.stateURL, encoding: .utf8) == "broken")
 }
 
-@Test func aWorkspaceSavedWithMediaPausingOnLoadsWithMutingOff() throws {
+@Test func aWorkspaceSavedBeforeMutingExistedLoadsWithMutingOn() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = LocalStore(directory: folder)
     var state = SavedState()
-    state.settings.pauseMediaWhileDictating = true
-    state.settings.muteOtherAppsWhileDictating = true
+    state.settings.pauseMediaWhileDictating = false
+    state.settings.muteOtherAppsWhileDictating = false
     try store.save(state)
     var saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.stateURL)) as? [String: Any])
     var settings = try #require(saved["settings"] as? [String: Any])
@@ -41,8 +42,22 @@ import Testing
     saved["settings"] = settings
     try JSONSerialization.data(withJSONObject: saved).write(to: store.stateURL)
     let loaded = try store.load().settings
-    #expect(loaded.pauseMediaWhileDictating)
-    #expect(!loaded.muteOtherAppsWhileDictating)
+    #expect(!loaded.pauseMediaWhileDictating)
+    #expect(loaded.muteOtherAppsWhileDictating)
+}
+
+@Test func aWorkspaceSavedWithPausingAndMutingOffBeforeTheyDefaultedOnTurnsThemOnOnce() throws {
+    var old = AppSettings()
+    old.pauseMediaWhileDictating = false
+    old.muteOtherAppsWhileDictating = false
+    var saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+    saved["mediaDefaultsVersion"] = nil
+    let migrated = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: saved))
+    #expect(migrated.pauseMediaWhileDictating && migrated.muteOtherAppsWhileDictating)
+    var turnedOff = migrated
+    turnedOff.pauseMediaWhileDictating = false
+    turnedOff.muteOtherAppsWhileDictating = false
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(turnedOff)) == turnedOff)
 }
 
 @Test func settingsSavedBeforeDictationModesStillLoad() throws {
@@ -56,8 +71,8 @@ import Testing
     #expect(!settings.hideCapsuleWhileDictating)
     #expect(settings.showNoSpeechNotice)
     #expect(DictationSound.allCases.map(settings.soundName) == ["Tink", "Purr", "Bottle", "Basso"])
-    #expect(!settings.pauseMediaWhileDictating)
-    #expect(!settings.muteOtherAppsWhileDictating)
+    #expect(settings.pauseMediaWhileDictating)
+    #expect(settings.muteOtherAppsWhileDictating)
     #expect(!settings.showInDock)
     #expect(settings.theme == .dark)
     #expect(settings.shortcut == .optionSpace)
@@ -77,14 +92,42 @@ import Testing
     toggled.hideCapsuleWhileDictating = true
     toggled.showNoSpeechNotice = false
     toggled.sounds = [.started: "Pop", .attention: "Funk"]
-    toggled.pauseMediaWhileDictating = true
-    toggled.muteOtherAppsWhileDictating = true
+    toggled.pauseMediaWhileDictating = false
+    toggled.muteOtherAppsWhileDictating = false
     toggled.showInDock = true
     toggled.theme = .system
     toggled.microphone = AudioInputDevice(id: "AppleUSBAudioEngine:Shure:MV7:1", name: "Shure MV7")
     toggled.cancelShortcut = DictationShortcut(keyCode: 53, modifiers: .control, key: "Esc")
     toggled.selectedTextShortcut = DictationShortcut(keyCode: 8, modifiers: [.control, .option], key: "C")
+    toggled.capsulePosition = .bottomRight
     #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(toggled)) == toggled)
+}
+
+@Test func savedDictationModesAndCapsulePositionsKeepTheirMeaningAndUnknownOnesFallBack() throws {
+    var settings = AppSettings()
+    settings.dictationMode = .holdOnly
+    settings.capsulePosition = .bottomLeft
+    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+    #expect(json["dictationMode"] as? String == "holdOnly" && json["capsulePosition"] as? String == "bottomLeft")
+    json["dictationMode"] = "hold"
+    json["capsulePosition"] = nil
+    settings = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(settings.dictationMode == .hold && settings.capsulePosition == .bottomCenter)
+    json["dictationMode"] = "doubleTap"
+    json["capsulePosition"] = "topLeft"
+    settings = try JSONDecoder().decode(AppSettings.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(settings.dictationMode == .hold && settings.capsulePosition == .bottomCenter)
+}
+
+@Test func onlyHoldOrTapTurnsAQuickTapIntoHandsFreeDictation() {
+    #expect(DictationMode.hold.release(afterHolding: 0.1, recording: true) == .keepListening)
+    #expect(DictationMode.hold.release(afterHolding: 0.1, recording: false) == .keepListening)
+    #expect(DictationMode.holdOnly.release(afterHolding: 0.1, recording: true) == .abandon)
+    #expect(DictationMode.holdOnly.release(afterHolding: 0.1, recording: false) == .abandon)
+    for mode in [DictationMode.hold, .holdOnly] {
+        #expect(mode.release(afterHolding: 2, recording: true) == .finish)
+        #expect(mode.release(afterHolding: 2, recording: false) == .abandon)
+    }
 }
 
 @Test func pickedDictationSoundsSaveByCueAndOtherCuesKeepTheirDefault() throws {
@@ -120,6 +163,16 @@ import Testing
     #expect(resolve(airPods, [builtIn, renamed], default: builtIn) == renamed)
     #expect(resolve(nil, [builtIn, airPods], default: nil) == nil)
     #expect(resolve(usb, [builtIn, airPods], default: nil) == nil)
+}
+
+@Test(arguments: [(1, 1), (2, 2), (4, 2), (18, 2)])
+func microphoneCaptureRecordsAtMostTheFirstTwoInputsOfAnInterface(channels: UInt32, recorded: UInt32) throws {
+    let stream = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: 0, mBytesPerPacket: 0,
+                                             mFramesPerPacket: 1, mBytesPerFrame: 0, mChannelsPerFrame: channels, mBitsPerChannel: 24, mReserved: 0)
+    let format = try #require(AudioInputs.captureFormat(stream))
+    #expect(format.channelCount == recorded)
+    #expect(format.sampleRate == 48_000)
+    #expect(AudioInputs.captureFormat(AudioStreamBasicDescription()) == nil)
 }
 
 @Test func shortcutsValidateKeysAndRoundTripThroughSettings() throws {
@@ -353,7 +406,16 @@ func standaloneModifiersRoundTripThroughSettings(keyCode: UInt32) throws {
         "We have one hundred people and two hundred chairs.": "We have 100 people and 200 chairs.",
         "one hundred or two hundred": "100 or 200",
         "one hundred and two hundred": "100 and 200",
-        "from zero to twenty seven": "from zero to 27",
+        "from zero to twenty seven": "from 0 to 27",
+        "two or three": "2 or 3",
+        "give me five minutes": "give me 5 minutes",
+        "nineteen ninety nine": "1999",
+        "twenty twenty six": "2026",
+        "PR number four eight": "PR number 48",
+        "call five five five now": "call 555 now",
+        "PR number one": "PR number 1",
+        "twenty one twenty second": "21 twenty second",
+        "issue forty four thousand nine hundred eight": "issue 44908",
         "twenty-seven": "27",
         "Two hundred people came.": "200 people came.",
         "It cost two hundred.": "It cost 200.",
@@ -388,13 +450,78 @@ func standaloneModifiersRoundTripThroughSettings(keyCode: UInt32) throws {
         #expect(VoiceCommands.apply(spoken) == written)
     }
     let unchanged = [
-        "one of them", "no one", "at one point we", "two or three", "give me five minutes", "at one point we left",
-        "a hundred times", "a thousand thanks", "what percentage of users", "nineteen ninety nine", "fifty fifty",
-        "eleven thirty", "twenty first century", "call 5 5 5 now",
+        "one of them", "no one", "at one point we", "at one point we left",
+        "a hundred times", "a thousand thanks", "what percentage of users", "twenty first century", "call 5 5 5 now",
+        "fifty fifty", "eleven thirty", "meet at two thirty", "ten fifteen", "two three days", "seven eleven", "one two punch",
     ]
     for text in unchanged {
         #expect(VoiceCommands.apply(text) == text)
     }
+}
+
+@Test func spokenNumbersBecomeDigitsInOtherLanguages() throws {
+    let expected: [(String, String?, String)] = [
+        ("PR número quatro mil quinhentos e sessenta e sete", "pt", "PR número 4567"),
+        ("PR número quatro cinco seis sete", nil, "PR número 4567"),
+        ("Na PR quarenta e quatro noventa e oito.", "pt", "Na PR 4498."),
+        ("Aposta o número seis também.", nil, "Aposta o número 6 também."),
+        ("depois merja quatro mil quatrocentos setenta e nove", "pt", "depois merja 4479"),
+        ("quatro mil oitocentos novecentos e oito", "pt", "4800 908"),
+        ("Cinco oito onze foi merjada.", "pt", "5811 foi merjada."),
+        ("Eu tenho dois gatos e três cachorros", "pt", "Eu tenho 2 gatos e 3 cachorros"),
+        ("dois e três", "pt", "2 e 3"),
+        ("um milhão de reais", "pt", "1 milhão de reais"),
+        ("PR número um", "pt", "PR número 1"),
+        ("Na PR quarenta e quatro mil novecentos e oito.", "pt", "Na PR 44908."),
+        ("dois ponto cinco", "pt", "2.5"),
+        ("Subiu três vírgula cinco por cento.", "pt", "Subiu 3,5%."),
+        ("versão zero ponto um ponto seis", "pt", "versão 0.1.6"),
+        ("mil duzentos ponto trinta e quatro", "pt", "1200.34"),
+        ("ponto de vista", "pt", "ponto de vista"),
+        ("tengo dos gatos y tres perros", "es", "tengo 2 gatos y 3 perros"),
+        ("j'ai deux chats et trois chiens", "fr", "j'ai 2 chats et 3 chiens"),
+        ("ich habe zwei Katzen", "de", "ich habe 2 Katzen"),
+        ("O orçamento é duzentos e cinquenta mil reais.", "pt", "O orçamento é 250000 reais."),
+        ("Esperei dez minutos", "pt", "Esperei 10 minutos"),
+        ("mil e quinhentos", "pt", "1500"),
+        ("Em dois mil e vinte e seis,", "pt", "Em 2026,"),
+        ("cento e vinte", "pt", "120"),
+        ("duzentas e quatorze pessoas", "pt", "214 pessoas"),
+        ("cinco milhões", "pt", "5 milhões"),
+        ("Cresceu dez por cento.", "pt", "Cresceu 10%."),
+        ("vinte e cinco, trinta", "pt", "25, 30"),
+        ("PR número cuatro mil quinientos sesenta y siete", "es", "PR número 4567"),
+        ("doscientos cincuenta mil euros", "es", "250000 euros"),
+        ("le ticket numéro quatre cinq six sept", "fr", "le ticket numéro 4567"),
+        ("quatre mille cinq cent soixante-sept", "fr", "4567"),
+        ("PR Nummer viertausendfünfhundertsiebenundsechzig", "de", "PR Nummer 4567"),
+        ("il numero quattromilacinquecentosessantasette", "it", "il numero 4567"),
+        ("четыре тысячи пятьсот шестьдесят семь", "ru", "4567"),
+        ("dwa tysiące dwadzieścia sześć", "pl", "2026"),
+        ("o ticket número dois três", "pt", "o ticket número 23"),
+        ("em mil novecentos e noventa e nove", "pt", "em 1999"),
+    ]
+    for (spoken, language, written) in expected {
+        #expect(LocalizedSpokenNumbers.apply(spoken, language: language) == written)
+    }
+    let unchanged: [(String, String?)] = [
+        ("uma coisa", "pt"), ("Ele é um dos melhores", "pt"), ("Mil desculpas", "pt"), ("PR5809", "pt"), ("a PR tem cheques", "pt"),
+        ("una vez", "es"), ("un jour", "fr"), ("espera um segundo", "pt"), ("vou para o quarto", "pt"), ("un segundo por favor", "es"),
+        ("die zweite Version", "de"), ("le dixième étage", "fr"), ("secondo me è giusto", "it"), ("die Entwicklung", "de"),
+        ("twenty five people", "en"), ("I have twenty five people here today", nil),
+        ("un chat et une souris", "fr"), ("il y a un problème", "fr"), ("uno de ellos", "es"), ("una vez más", "es"), ("um dia desses", "pt"),
+        ("ein Hund und eine Katze", "de"), ("uno dei migliori", "it"), ("un giorno", "it"), ("son las dos treinta", "es"),
+        ("às onze trinta", "pt"), ("deux trois jours", "fr"), ("o primeiro lugar", "pt"),
+    ]
+    for (text, language) in unchanged {
+        #expect(LocalizedSpokenNumbers.apply(text, language: language) == text)
+    }
+    #expect(VoiceCommands.apply("twenty seven people", digits: false) == "twenty seven people")
+    #expect(VoiceCommands.apply("PR number four five six seven") == "PR number 4567")
+    #expect(VoiceCommands.apply("queue the PR number four eight.") == "queue the PR number 48.")
+    #expect(VoiceCommands.apply("ticket four thousand five hundred sixty seven") == "ticket 4567")
+    #expect(VoiceCommands.apply("issue zero one") == "issue 01")
+    #expect(try JSONDecoder().decode(AppSettings.self, from: jsonDroppingKey(AppSettings(), "writesNumbersAsDigits")).writesNumbersAsDigits)
 }
 
 @Test func voiceCommandsWriteSpokenSymbols() {

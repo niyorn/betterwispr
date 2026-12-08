@@ -10,7 +10,7 @@ public enum MeetingPlatform: String, CaseIterable, Sendable {
         case .zoom: "Zoom"
         case .googleMeet: "Google Meet"
         case .teams: "Microsoft Teams"
-        case .slack: "Slack huddle"
+        case .slack: L10n.tr("Slack huddle")
         case .webex: "Webex"
         case .faceTime: "FaceTime"
         case .discord: "Discord"
@@ -88,6 +88,20 @@ public enum MeetingPlatform: String, CaseIterable, Sendable {
                 guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success else { return nil }
                 return title as? String
             }
+        }
+    }
+
+    /// Bounds of an app's on-screen windows in Quartz coordinates, frontmost first; needs no Screen Recording access.
+    public static func windowBounds(of appID: String) -> [CGRect] {
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: appID).map(\.processIdentifier))
+        guard !pids.isEmpty,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return [] }
+        return windows.compactMap { window in
+            guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  window[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
         }
     }
 }

@@ -79,9 +79,10 @@ final class GlobalShortcut {
     }
 
     func handleModifierEvent(_ event: NSEvent, shortcut: DictationShortcut) {
-        guard event.type == .flagsChanged, event.keyCode == shortcut.keyCode,
+        let chord = shortcut.modifiers.contains(.function)
+        guard event.type == .flagsChanged, chord || event.keyCode == shortcut.keyCode,
               let mask = Self.modifierMasks[Int(shortcut.keyCode)] else { return }
-        let pressed = event.modifierFlags.rawValue & UInt(mask) != 0
+        let pressed = event.modifierFlags.rawValue & UInt(mask) != 0 && (!chord || event.modifierFlags.contains(.function))
         guard pressed != modifierPressed else { return }
         // Only start with this modifier alone; always deliver its matching release.
         if pressed {
@@ -94,7 +95,7 @@ final class GlobalShortcut {
             case .function: .function
             default: []
             }
-            guard flags == ownFlag else { return }
+            guard flags == ownFlag.union(chord ? .function : []) else { return }
         }
         modifierPressed = pressed
         (pressed ? onPress : onRelease)?()
@@ -138,12 +139,12 @@ enum ShortcutError: LocalizedError {
     case cancelsDictation
     var errorDescription: String? {
         switch self {
-        case .unavailable(let shortcut): "\(shortcut.displayName) is used by another app."
-        case .accessibilityRequired: "Allow Accessibility in Settings to use a modifier key by itself."
-        case .monitorUnavailable: "Couldn’t listen for the modifier key. Try choosing the shortcut again."
-        case .alreadyAssigned(let shortcut): "\(shortcut.displayName) is already BetterWispr’s other shortcut."
-        case .needsKey: "This shortcut needs a key, not a modifier alone."
-        case .cancelsDictation: "Esc cancels a dictation, so this shortcut can’t use it."
+        case .unavailable(let shortcut): L10n.tr("%@ is used by another app.", String(shortcut.displayName))
+        case .accessibilityRequired: L10n.tr("Allow Accessibility in Settings to use a modifier key by itself.")
+        case .monitorUnavailable: L10n.tr("Couldn’t listen for the modifier key. Try choosing the shortcut again.")
+        case .alreadyAssigned(let shortcut): L10n.tr("%@ is already BetterWispr’s other shortcut.", String(shortcut.displayName))
+        case .needsKey: L10n.tr("This shortcut needs a key, not a modifier alone.")
+        case .cancelsDictation: L10n.tr("Esc cancels a dictation, so this shortcut can’t use it.")
         }
     }
 }
