@@ -529,7 +529,7 @@ private final class NotesEndpointStub: URLProtocol, @unchecked Sendable {
     #expect(added.hasSuffix(NotesWriter.languageRule(nil)))
 
     settings.notesInstructionsMode = .replace
-    settings.notesLanguage = "en"
+    settings.summaryLanguage = "en"
     let replaced = MeetingNotesGenerator.instructions(settings, meetingLanguage: "nl")
     #expect(replaced.hasPrefix("Use short bullets.\n\n") && !replaced.contains(builtIn) && replaced.hasSuffix(NotesWriter.languageRule("en")))
 
@@ -544,14 +544,14 @@ private final class NotesEndpointStub: URLProtocol, @unchecked Sendable {
 
 @Test func aMeetingsOwnNotesOptionsLayOverTheOnesFromModels() {
     var general = AppSettings()
-    general.notesLanguage = "en"
+    general.summaryLanguage = "en"
     var meeting = Meeting(modelName: "Parakeet", language: "nl")
     #expect(general.applyingNotesOptions(of: meeting) == general)
 
     meeting.notesLanguage = "nl"
     meeting.notesInstructions = " Name every customer. "
     var applied = general.applyingNotesOptions(of: meeting)
-    #expect(applied.notesLanguage == "nl")
+    #expect(applied.summaryLanguage == "nl")
     #expect(applied.notesInstructions == "Name every customer." && applied.notesInstructionsMode == .append)
 
     general.notesInstructions = "Use short bullets."

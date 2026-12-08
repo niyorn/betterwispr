@@ -38,10 +38,10 @@ public enum MeetingNotesError: LocalizedError {
 }
 
 extension AppSettings {
-    /// Lays a meeting's own notes language and instructions over the ones chosen in Models.
+    /// Lays a meeting's own summary language and instructions over the ones chosen in Models.
     public func applyingNotesOptions(of meeting: Meeting) -> AppSettings {
         var settings = self
-        if let language = meeting.notesLanguage { settings.notesLanguage = language }
+        if let language = meeting.notesLanguage { settings.summaryLanguage = language }
         let own = (meeting.notesInstructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !own.isEmpty else { return settings }
         let general = notesInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,9 +141,9 @@ public enum MeetingNotesGenerator {
         return text
     }
 
-    /// The language code the notes are written in: the Notes language, else the Summary language, else the meeting's spoken language; nil when unknown.
+    /// The language code the notes are written in: the chosen summary language, else the meeting's spoken language; nil when unknown.
     public static func summaryLanguage(settings: AppSettings, meetingLanguage: String = "auto") -> String? {
-        SpeechModel.engineLanguage(settings.notesLanguage ?? settings.summaryLanguage ?? meetingLanguage)
+        SpeechModel.engineLanguage(settings.summaryLanguage ?? meetingLanguage)
     }
 
     /// Why the selected notes model can't write in the summary language, or nil when it can or the language is unknown.

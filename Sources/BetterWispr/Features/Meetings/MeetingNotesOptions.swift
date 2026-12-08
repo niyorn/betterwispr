@@ -59,7 +59,7 @@ private struct MeetingNotesOptions: View {
     }
 
     private var modelsLanguage: String {
-        meetings.notesSettings.notesLanguage.map(NotesPromptSettings.name(of:)) ?? "Same as the meeting"
+        meetings.notesSettings.summaryLanguage.map(NotesPromptSettings.name(of:)) ?? "Same as the meeting"
     }
 
     private var languageCodes: [String] {

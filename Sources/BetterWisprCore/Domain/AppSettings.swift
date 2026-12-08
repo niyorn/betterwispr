@@ -207,8 +207,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var askSelection: NotesModelSelection?
     public var cleanupSelection: NotesModelSelection?
     public var notesBuiltIn: Bool = false
-    /// Nil writes meeting notes in the language the meeting was recorded in.
-    public var notesLanguage: String?
     public var notesInstructions: String = ""
     public var notesInstructionsMode: NotesInstructionsMode = .append
     /// Sends the vocabulary along with meeting notes, so the model spells those terms right.
@@ -364,7 +362,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         askSelection = try? container.decodeIfPresent(NotesModelSelection.self, forKey: .askSelection)
         cleanupSelection = try? container.decodeIfPresent(NotesModelSelection.self, forKey: .cleanupSelection)
         notesBuiltIn = try container.decodeIfPresent(Bool.self, forKey: .notesBuiltIn) ?? false
-        notesLanguage = try? container.decodeIfPresent(String.self, forKey: .notesLanguage)
         notesInstructions = (try? container.decodeIfPresent(String.self, forKey: .notesInstructions)) ?? ""
         notesInstructionsMode = (try? container.decodeIfPresent(NotesInstructionsMode.self, forKey: .notesInstructionsMode)) ?? .append
         notesUseVocabulary = (try? container.decodeIfPresent(Bool.self, forKey: .notesUseVocabulary)) ?? true

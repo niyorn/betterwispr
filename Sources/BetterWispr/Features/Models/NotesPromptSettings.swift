@@ -8,12 +8,6 @@ struct NotesPromptSettings: View {
     static let languages = ["nl", "en", "de", "fr", "es", "it", "pt"]
 
     var body: some View {
-        Picker("Notes language", selection: setting(\.notesLanguage)) {
-            Text("Same as the meeting").tag(String?.none)
-            ForEach(languageCodes, id: \.self) { code in
-                Text(Self.name(of: code)).tag(String?.some(code))
-            }
-        }
         Picker("Your instructions", selection: setting(\.notesInstructionsMode)) {
             Text("Add to the built-in prompt").tag(NotesInstructionsMode.append)
             Text("Replace the built-in prompt").tag(NotesInstructionsMode.replace)
@@ -42,17 +36,12 @@ struct NotesPromptSettings: View {
             }
     }
 
-    private var languageCodes: [String] {
-        guard let saved = model.settings.notesLanguage, !Self.languages.contains(saved) else { return Self.languages }
-        return Self.languages + [saved]
-    }
-
     private var caption: String {
         switch model.settings.notesInstructionsMode {
         case .append:
-            "Added after the built-in prompt, for example \"Use short bullets\" or \"List open questions under key points\". The notes language is always added last."
+            "Added after the built-in prompt, for example \"Use short bullets\" or \"List open questions under key points\". The Summary language is always added last."
         case .replace:
-            "Replaces the built-in prompt; left empty, the built-in prompt is used. The notes always keep their title, overview, key points, decisions and action items, and the notes language is always added last."
+            "Replaces the built-in prompt; left empty, the built-in prompt is used. The notes always keep their title, overview, key points, decisions and action items, and the Summary language is always added last."
         }
     }
 
